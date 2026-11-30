@@ -31,8 +31,11 @@ android {
             versionNameSuffix = "-debug"
         }
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // R8 matters here: without it the dex is ~45 MB because icons-extended carries
+            // every Material icon as a class, and the APK ships at 47 MB. Shrinking takes the
+            // whole thing to ~4 MB. No keep rules are needed — see proguard-rules.pro.
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -362,15 +362,30 @@ The APK lands in `app/build/outputs/apk/debug/app-debug.apk` (the debug build us
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-After the first online sync the whole build works offline:
+Once dependencies are synced, the debug build and the tests run offline:
 
 ```bash
 ./gradlew --offline :app:assembleDebug :app:testDebugUnitTest
 ```
 
-`assembleRelease` produces an installable APK too, but it is signed with the **debug**
-key — that is deliberate for a sideload-only project. Swap in a real keystore in
-`app/build.gradle.kts` before distributing builds.
+### Release build
+
+```bash
+./gradlew :app:assembleRelease
+```
+
+The result is `app/build/outputs/apk/release/app-release.apk`, about **4.2 MB**. That size is
+R8's doing: unshrunk, `material-icons-extended` puts every Material icon in the dex and the
+APK lands at 47 MB. Of the 4.2 MB that remain, the four bundled filter lists are ~1.3 MB
+compressed and the dex is ~2.5 MB. The first release build needs network access once for
+`compose-group-mapping`; after that it works offline like the debug build.
+
+The release APK is signed with the **debug** key — deliberate, so `assembleRelease` produces
+something installable without you owning a keystore. Before publishing widely, put a real
+keystore in `app/build.gradle.kts`: a debug-key build cannot be updated by anyone else's
+signature, and Play Store will not accept it.
+
+Ready-made builds are attached to [Releases](https://github.com/grivia0/BrowSe/releases).
 
 ---
 
