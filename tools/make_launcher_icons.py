@@ -15,7 +15,9 @@ foreground are separate layers. So this script
      doubles as the themed-icon monochrome layer, which only uses the glyph's alpha.
 
 Run:  python3 tools/make_launcher_icons.py [source-image]     (needs Pillow and numpy)
-Then keep res/values/colors.xml#ic_launcher_background in sync with the printed colour.
+The reference mockup is bundled next to this script; pass another image to rebuild the
+icons from different artwork. Keep res/values/colors.xml#ic_launcher_background in sync
+with the colour the script prints.
 """
 
 import sys
@@ -24,9 +26,10 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-DEFAULT_SOURCE = Path("/home/humbatn/Downloads/BrowSe img.jpg")
+HERE = Path(__file__).resolve().parent
+DEFAULT_SOURCE = HERE / "icon-source.jpg"
 SOURCE = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_SOURCE
-RES = Path(__file__).resolve().parent.parent / "app/src/main/res"
+RES = HERE.parent / "app/src/main/res"
 
 DENSITIES = {
     "mdpi": 48,
