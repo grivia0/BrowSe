@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 210" width="1200" height="210" role="img" aria-label="BrowSe light-theme Material 3 colour roles: primary, primaryContainer, secondary, tertiary, surfaceContainerHigh, outlineVariant, error">
+  <defs>
+    <style>
+      .role { font-family: "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 12px; font-weight: 700; letter-spacing: 0.4px; fill: #3F484B; }
+      .hex  { font-family: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace; font-size: 12px; fill: #6F797C; }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1199" height="209" rx="20" fill="#FFFFFF" stroke="#DBE4E8"/>
+
+  <!-- primary -->
+  <text class="role" x="40" y="46">primary</text>
+  <rect x="40" y="60" width="148" height="104" rx="16" fill="#16637A"/>
+  <text class="hex" x="40" y="186">#16637A</text>
+
+  <!-- primaryContainer -->
+  <text class="role" x="202" y="46">primaryContainer</text>
+  <rect x="202" y="60" width="148" height="104" rx="16" fill="#BDE9F8"/>
+  <text class="hex" x="202" y="186">#BDE9F8</text>
+
+  <!-- secondary -->
+  <text class="role" x="364" y="46">secondary</text>
+  <rect x="364" y="60" width="148" height="104" rx="16" fill="#4B626B"/>
+  <text class="hex" x="364" y="186">#4B626B</text>
+
+  <!-- tertiary -->
+  <text class="role" x="526" y="46">tertiary</text>
+  <rect x="526" y="60" width="148" height="104" rx="16" fill="#5A5C7E"/>
+  <text class="hex" x="526" y="186">#5A5C7E</text>
+
+  <!-- surfaceContainerHigh -->
+  <text class="role" x="688" y="46">surfaceContainerHigh</text>
+  <rect x="688" y="60" width="148" height="104" rx="16" fill="#E4EAEC"/>
+  <text class="hex" x="688" y="186">#E4EAEC</text>
+
+  <!-- outlineVariant -->
+  <text class="role" x="850" y="46">outlineVariant</text>
+  <rect x="850" y="60" width="148" height="104" rx="16" fill="#BFC8CB"/>
+  <text class="hex" x="850" y="186">#BFC8CB</text>
+
+  <!-- error -->
+  <text class="role" x="1012" y="46">error</text>
+  <rect x="1012" y="60" width="148" height="104" rx="16" fill="#BA1A1A"/>
+  <text class="hex" x="1012" y="186">#BA1A1A</text>
+</svg>
