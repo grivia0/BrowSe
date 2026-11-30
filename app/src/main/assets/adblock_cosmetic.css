@@ -1,0 +1,29 @@
+/*
+ * BrowSe cosmetic filtering.
+ *
+ * Injected as a document-start stylesheet when "Block ads" and "Hide ad placeholders" are
+ * on. Only well-known, unambiguous ad containers are listed: hiding a generic class like
+ * `.promo` breaks legitimate sites, and a browser that makes pages look broken is worse
+ * than one that leaves a banner in place.
+ */
+
+.adsbygoogle,
+[data-ad-slot],
+[id^="div-gpt-ad"],
+[id^="google_ads"],
+iframe[src*="doubleclick.net"],
+iframe[src*="googlesyndication.com"],
+.ad-banner,
+.ad-container,
+.ad-slot,
+.ad-wrapper,
+.advertisement,
+.advert,
+.taboola,
+.outbrain,
+.OUTBRAIN,
+.trc_rbox,
+.trc_related_container,
+.sponsored-content {
+    display: none !important;
+}

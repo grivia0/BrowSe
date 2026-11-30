@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches LIGHT_CHROME_BACKGROUND (LightColors.background) so the first frame and
+         the window behind Compose use the same colour as the toolbar. -->
+    <color name="window_background">#F6FAFC</color>
+
+    <!-- Backdrop of the adaptive launcher icon, sampled from the icon artwork. -->
+    <color name="ic_launcher_background">#425782</color>
+</resources>

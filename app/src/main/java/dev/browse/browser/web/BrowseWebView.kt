@@ -1,0 +1,179 @@
+package dev.browse.browser.web
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color
+import android.util.Log
+import android.webkit.CookieManager
+import android.webkit.DownloadListener
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import dev.browse.browser.data.AppSettings
+import dev.browse.browser.data.DARK_CHROME_BACKGROUND
+import dev.browse.browser.data.isDarkTheme
+
+/**
+ * Creates a fully configured WebView and re-applies the settings that can change at runtime.
+ *
+ * The document-start scripts are the only way to run code before a page's own JS, so the
+ * fingerprint and privacy assets are installed here rather than from the client callbacks.
+ */
+object BrowseWebView {
+
+    private const val TAG = "BrowseWebView"
+
+    /** Used by "Request desktop site". */
+    const val DESKTOP_USER_AGENT = DesktopUa.USER_AGENT
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun create(
+        context: Context,
+        settings: AppSettings,
+        desktopMode: Boolean,
+        client: WebViewClient,
+        chromeClient: WebChromeClient,
+        downloadListener: DownloadListener,
+    ): WebView {
+        val webView = WebView(context)
+        val profile = FingerprintProfiles.resolve(settings)
+
+        webView.setBackgroundColor(pageBackground(context, settings))
+        webView.webViewClient = client
+        webView.webChromeClient = chromeClient
+        webView.setDownloadListener(downloadListener)
+        webView.isVerticalScrollBarEnabled = true
+        webView.settings.apply {
+            javaScriptEnabled = settings.javaScriptEnabled
+            domStorageEnabled = true
+            setSupportMultipleWindows(true)
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            mediaPlaybackRequiresUserGesture = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            cacheMode = WebSettings.LOAD_DEFAULT
+            userAgentString = when {
+                desktopMode -> DESKTOP_USER_AGENT
+                profile != null -> profile.userAgent
+                else -> WebSettings.getDefaultUserAgent(context)
+            }
+        }
+
+        applyCookiePolicy(webView, settings)
+        applySafeBrowsing(webView, settings)
+        applyUserAgentMetadata(webView, profile, desktopMode)
+        installStartupScripts(context, webView, settings, profile)
+        return webView
+    }
+
+    /** Cookies and third-party cookie policy; takes effect immediately. */
+    fun applyCookiePolicy(webView: WebView, settings: AppSettings) {
+        val manager = CookieManager.getInstance()
+        manager.setAcceptCookie(true)
+        manager.setAcceptThirdPartyCookies(webView, !settings.blockThirdPartyCookies)
+        webView.settings.javaScriptEnabled = settings.javaScriptEnabled
+    }
+
+    /**
+     * Canvas drawn behind the page, i.e. what is visible until the site paints itself and
+     * wherever it has no background. White in the light theme (like every other browser);
+     * the dark chrome colour in the dark theme, so resizing the view or loading a page never
+     * flashes a white rectangle through the UI.
+     */
+    fun pageBackground(context: Context, settings: AppSettings): Int =
+        if (isDarkTheme(context, settings.themeMode)) DARK_CHROME_BACKGROUND else Color.WHITE
+
+    /** Re-applies [pageBackground] after the theme changed. */
+    fun applyTheme(webView: WebView, settings: AppSettings) {
+        webView.setBackgroundColor(pageBackground(webView.context, settings))
+    }
+
+    fun applySafeBrowsing(webView: WebView, settings: AppSettings) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) return
+        runCatching { WebSettingsCompat.setSafeBrowsingEnabled(webView.settings, settings.safeBrowsing) }
+    }
+
+    /**
+     * Re-applies the UA (used by "Request desktop site"). Identity changes that touch the
+     * document-start scripts rebuild the WebView instead, so scripts are never installed twice.
+     */
+    fun applyUserAgent(
+        context: Context,
+        webView: WebView,
+        settings: AppSettings,
+        desktopMode: Boolean,
+    ) {
+        val profile = FingerprintProfiles.resolve(settings)
+        webView.settings.userAgentString = when {
+            desktopMode -> DESKTOP_USER_AGENT
+            profile != null -> profile.userAgent
+            else -> WebSettings.getDefaultUserAgent(context)
+        }
+        applyUserAgentMetadata(webView, profile, desktopMode)
+    }
+
+    /**
+     * Client hints must describe the same identity as [WebSettings.userAgentString]; a
+     * desktop UA with mobile hints (or the reverse) is exactly the contradiction sites
+     * look for.
+     *
+     * WebKit validates the metadata while building it (blank brand or version entries
+     * throw), so a broken profile must degrade to "UA string only" instead of crashing the
+     * WebView that is already being created.
+     */
+    private fun applyUserAgentMetadata(
+        webView: WebView,
+        profile: FingerprintProfile?,
+        desktopMode: Boolean,
+    ) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) return
+        val formFactors =
+            WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS)
+        val metadata = runCatching {
+            when {
+                desktopMode -> DesktopUa.metadata(formFactors)
+                profile != null -> profile.userAgentMetadata(formFactors)
+                else -> null
+            }
+        }.getOrElse { error ->
+            Log.w(TAG, "Client hints skipped: the identity could not be built", error)
+            return
+        } ?: return
+        runCatching { WebSettingsCompat.setUserAgentMetadata(webView.settings, metadata) }
+            .onFailure { error -> Log.w(TAG, "WebView rejected the client hints", error) }
+    }
+
+    private fun installStartupScripts(
+        context: Context,
+        webView: WebView,
+        settings: AppSettings,
+        profile: FingerprintProfile?,
+    ) {
+        if (!settings.javaScriptEnabled) return
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+
+        val script = buildString {
+            if (profile != null) {
+                append("window.__BROWSE_SPEC__=")
+                append(profile.jsSpec(settings).toString())
+                append(";\n")
+                append(asset(context, "fingerprint.js")).append('\n')
+            }
+            if (settings.doNotTrack) {
+                append("window.__BROWSE_PRIVACY__={doNotTrack:true,gpc:true};\n")
+                append(asset(context, "privacy.js")).append('\n')
+            }
+        }
+        if (script.isBlank()) return
+        runCatching { WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*")) }
+    }
+
+    fun asset(context: Context, name: String): String =
+        runCatching { context.assets.open(name).bufferedReader().use { it.readText() } }.getOrDefault("")
+}

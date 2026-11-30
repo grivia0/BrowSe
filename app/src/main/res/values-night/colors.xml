@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches DARK_CHROME_BACKGROUND (DarkColors.background); also used as the WebView
+         canvas so an unpainted page never shows through as white. -->
+    <color name="window_background">#0E1417</color>
+</resources>

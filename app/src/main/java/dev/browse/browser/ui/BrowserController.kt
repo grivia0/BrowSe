@@ -1,0 +1,640 @@
+package dev.browse.browser.ui
+
+import android.app.DownloadManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.net.Uri
+import android.os.Build
+import android.os.Message
+import android.view.ViewGroup
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import dev.browse.browser.data.AppSettings
+import dev.browse.browser.data.BookmarkEntry
+import dev.browse.browser.data.BrowserStore
+import dev.browse.browser.data.BrowserUi
+import dev.browse.browser.data.DownloadEntry
+import dev.browse.browser.data.HistoryEntry
+import dev.browse.browser.data.PageError
+import dev.browse.browser.data.PageState
+import dev.browse.browser.data.SearchEngines
+import dev.browse.browser.data.SettingsRepository
+import dev.browse.browser.data.TabGroup
+import dev.browse.browser.data.TabRecord
+import dev.browse.browser.data.TabUi
+import dev.browse.browser.filter.FilterLists
+import dev.browse.browser.web.BrowseClient
+import dev.browse.browser.web.BrowseWebView
+import dev.browse.browser.web.BrowserLocale
+import dev.browse.browser.web.Downloads
+import dev.browse.browser.web.PageHost
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+/** Bridges a page's file input to the activity's document picker. */
+typealias FileChooserHandler = (WebChromeClient.FileChooserParams, ValueCallback<Array<Uri>>) -> Unit
+
+/**
+ * Owns the tab model and the live WebViews.
+ *
+ * State lives in a [MutableStateFlow] so Compose can observe it; the WebViews are plain
+ * Android views keyed by tab id, created lazily when a tab is first shown and reused after
+ * that. Everything here runs on the main thread: WebView callbacks and Compose both do.
+ */
+class BrowserController(
+    private val context: Context,
+    private val settingsRepo: SettingsRepository,
+    private val store: BrowserStore,
+    val incognito: Boolean,
+    private val launchIntent: (Intent) -> Unit,
+    private val fileChooser: FileChooserHandler? = null,
+) : PageHost {
+
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _ui = MutableStateFlow(BrowserUi())
+    val ui: StateFlow<BrowserUi> = _ui.asStateFlow()
+
+    /** Incremented when every WebView must be recreated (identity or script changes). */
+    private val _generation = MutableStateFlow(0)
+    val generation: StateFlow<Int> = _generation.asStateFlow()
+
+    val settings: StateFlow<AppSettings> = settingsRepo.settings
+    val history: StateFlow<List<HistoryEntry>> = store.history
+    val bookmarks: StateFlow<List<BookmarkEntry>> = store.bookmarks
+    val downloads: StateFlow<List<DownloadEntry>> = store.downloads
+
+    private val views = LinkedHashMap<String, WebView>()
+    private val desktopTabs = mutableSetOf<String>()
+    private val retired = mutableListOf<WebView>()
+    private var appliedSignature: String = settingsRepo.current.fingerprintSignature()
+    private var appliedLanguage: String = settingsRepo.current.webLanguage
+
+    private val chromeClient = object : WebChromeClient() {
+        override fun onProgressChanged(view: WebView, newProgress: Int) {
+            val tabId = idOf(view) ?: return
+            updateTab(tabId) {
+                it.copy(page = it.page.copy(progress = newProgress, loading = newProgress < 100))
+            }
+        }
+
+        override fun onReceivedTitle(view: WebView, title: String?) {
+            val tabId = idOf(view) ?: return
+            val text = title.orEmpty()
+            updateTab(tabId) {
+                it.copy(
+                    record = it.record.copy(title = text),
+                    page = it.page.copy(title = text),
+                )
+            }
+        }
+
+        override fun onCreateWindow(
+            view: WebView,
+            isDialog: Boolean,
+            isUserGesture: Boolean,
+            resultMsg: Message,
+        ): Boolean {
+            val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+            val popup = openPopup()
+            transport.webView = popup
+            resultMsg.sendToTarget()
+            return true
+        }
+
+        override fun onCloseWindow(window: WebView) {
+            idOf(window)?.let { closeTab(it) }
+        }
+
+        override fun onShowFileChooser(
+            webView: WebView,
+            filePathCallback: ValueCallback<Array<Uri>>,
+            fileChooserParams: FileChooserParams,
+        ): Boolean {
+            val handler = fileChooser ?: return false
+            handler(fileChooserParams, filePathCallback)
+            return true
+        }
+    }
+
+    init {
+        restore()
+        scope.launch {
+            settingsRepo.settings.collect { onSettingsChanged(it) }
+        }
+    }
+
+    // --------------------------------------------------------------- lifecycle
+
+    private fun restore() {
+        val groups = if (incognito) emptyList() else store.loadGroups()
+        val saved = if (!incognito && settingsRepo.current.restoreTabs) store.loadTabs() else emptyList()
+        if (saved.isEmpty()) {
+            _ui.value = BrowserUi(groups = groups)
+            newTab(url = null)
+            return
+        }
+        val active = saved.maxByOrNull { it.lastActiveAt }?.id ?: saved.first().id
+        _ui.value = BrowserUi(
+            tabs = saved.map { TabUi(it, PageState(url = it.url)) },
+            groups = groups,
+            activeTabId = active,
+        )
+    }
+
+    fun onPause() {
+        views.values.forEach { it.onPause() }
+    }
+
+    fun onResume() {
+        views.values.forEach { it.onResume() }
+    }
+
+    fun dispose() {
+        scope.cancel()
+        (views.values + retired).forEach { view ->
+            (view.parent as? ViewGroup)?.removeView(view)
+            runCatching { view.destroy() }
+        }
+        views.clear()
+        retired.clear()
+    }
+
+    private fun idOf(view: WebView): String? =
+        views.entries.firstOrNull { it.value === view }?.key
+
+
+    // -------------------------------------------------------------------- tabs
+
+    fun newTab(url: String? = null) {
+        val record = TabRecord(id = UUID.randomUUID().toString(), url = url)
+        _ui.value = _ui.value.copy(
+            tabs = _ui.value.tabs + TabUi(record, PageState(url = url)),
+            activeTabId = record.id,
+        )
+        persistTabs()
+    }
+
+    fun selectTab(tabId: String) {
+        if (_ui.value.activeTabId == tabId) return
+        val now = System.currentTimeMillis()
+        _ui.value = _ui.value.copy(
+            tabs = _ui.value.tabs.map {
+                if (it.record.id == tabId) it.copy(record = it.record.copy(lastActiveAt = now)) else it
+            },
+            activeTabId = tabId,
+        )
+        persistTabs()
+    }
+
+    fun closeTab(tabId: String) {
+        val closing = views.remove(tabId)
+        desktopTabs.remove(tabId)
+
+        val remaining = _ui.value.tabs.filterNot { it.record.id == tabId }
+        if (remaining.isEmpty()) {
+            _ui.value = _ui.value.copy(tabs = emptyList(), activeTabId = null)
+            newTab(url = null)
+        } else {
+            val activeId = if (_ui.value.activeTabId == tabId) {
+                remaining.last().record.id
+            } else {
+                _ui.value.activeTabId
+            }
+            _ui.value = _ui.value.copy(tabs = remaining, activeTabId = activeId)
+            persistTabs()
+        }
+
+        // Destroy on a later frame: Compose still has the view attached for this frame and
+        // destroying a view mid-layout throws.
+        closing?.let { view ->
+            scope.launch {
+                delay(250)
+                runCatching {
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    view.stopLoading()
+                    view.destroy()
+                }
+            }
+        }
+    }
+
+    fun closeAllTabs() {
+        views.keys.toList().forEach { closeTab(it) }
+    }
+
+    fun activeTab(): TabUi? = _ui.value.activeTab
+
+    fun activeWebView(): WebView? = _ui.value.activeTabId?.let { views[it] }
+
+    fun isDesktopMode(): Boolean = _ui.value.activeTabId?.let { it in desktopTabs } == true
+
+    fun toggleDesktopMode() {
+        val tabId = _ui.value.activeTabId ?: return
+        val view = views[tabId] ?: return
+        val enabled = tabId !in desktopTabs
+        if (enabled) desktopTabs += tabId else desktopTabs -= tabId
+        BrowseWebView.applyUserAgent(context, view, settingsRepo.current, enabled)
+        view.reload()
+    }
+
+    // -------------------------------------------------------------- navigation
+
+    /** Turns address-bar text into a URL, searching when it cannot be a host. */
+    fun normalize(input: String): String = AddressInput.normalize(
+        input = input,
+        httpsOnly = settingsRepo.current.httpsOnly,
+        search = searchEngine()::searchUrl,
+    )
+
+    fun loadInput(input: String) {
+        val url = normalize(input)
+        if (url.isEmpty()) return
+        val tabId = _ui.value.activeTabId ?: run {
+            newTab(url)
+            return
+        }
+        updateTab(tabId) {
+            it.copy(
+                record = it.record.copy(url = url),
+                page = it.page.copy(url = url, loading = true, progress = 0, error = null),
+            )
+        }
+        val view = views[tabId]
+        if (view != null) view.loadUrl(url) else createView(tabId)
+        persistTabs()
+    }
+
+    fun goBack() {
+        activeWebView()?.let { if (it.canGoBack()) it.goBack() }
+    }
+
+    fun goForward() {
+        activeWebView()?.let { if (it.canGoForward()) it.goForward() }
+    }
+
+    fun reload() {
+        activeWebView()?.reload()
+    }
+
+    fun stopLoading() {
+        activeWebView()?.stopLoading()
+    }
+
+    fun goHome() {
+        val tabId = _ui.value.activeTabId ?: return
+        views[tabId]?.let { view ->
+            runCatching {
+                view.stopLoading()
+                view.loadUrl("about:blank")
+            }
+        }
+        updateTab(tabId) {
+            it.copy(record = it.record.copy(url = null, title = ""), page = PageState())
+        }
+        persistTabs()
+    }
+
+    fun toggleBookmark(): Boolean {
+        val page = _ui.value.activeTab?.page ?: return false
+        val url = page.url?.takeIf { it.startsWith("http") } ?: return false
+        return store.toggleBookmark(url, page.title)
+    }
+
+    fun isBookmarked(): Boolean = store.isBookmarked(_ui.value.activeTab?.page?.url)
+
+    fun frequentSites(limit: Int = 6): List<Pair<String, String>> =
+        if (incognito) emptyList() else store.frequentSites(limit)
+
+    // ---------------------------------------------------------------- WebViews
+
+    /** Called from the AndroidView factory; reuses the tab's WebView across recompositions. */
+    fun attachWebView(tabId: String): WebView {
+        val view = views[tabId] ?: createView(tabId)
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.onResume()
+        return view
+    }
+
+    fun detachWebView(tabId: String, view: WebView) {
+        runCatching {
+            (view.parent as? ViewGroup)?.removeView(view)
+            view.onPause()
+        }
+    }
+
+    private fun createView(tabId: String): WebView {
+        val view = BrowseWebView.create(
+            context = context,
+            settings = settingsRepo.current,
+            desktopMode = tabId in desktopTabs,
+            client = BrowseClient(tabId, this),
+            chromeClient = chromeClient,
+            downloadListener = { url, userAgent, contentDisposition, mimeType, contentLength ->
+                onDownload(tabId, url, userAgent, contentDisposition, mimeType, contentLength)
+            },
+        )
+        views[tabId] = view
+        val record = _ui.value.tabs.firstOrNull { it.record.id == tabId }?.record
+        record?.url?.takeIf { it.isNotBlank() }?.let { view.loadUrl(it) }
+        return view
+    }
+
+    /** Creates a tab and its WebView for `window.open` / `target=_blank`. */
+    private fun openPopup(): WebView {
+        val record = TabRecord(id = UUID.randomUUID().toString(), url = null)
+        _ui.value = _ui.value.copy(
+            tabs = _ui.value.tabs + TabUi(record, PageState()),
+            activeTabId = record.id,
+        )
+        val view = createView(record.id)
+        persistTabs()
+        return view
+    }
+
+    // ------------------------------------------------------------- PageHost
+
+    override fun currentSettings(): AppSettings = settingsRepo.current
+
+    override fun onPageStarted(tabId: String, url: String) {
+        if (!url.startsWith("http")) return
+        updateTab(tabId) {
+            it.copy(
+                record = it.record.copy(url = url),
+                page = it.page.copy(url = url, loading = true, progress = 0, error = null),
+            )
+        }
+    }
+
+    override fun onPageCommitted(tabId: String, view: WebView, url: String) {
+        updateTab(tabId) {
+            it.copy(page = it.page.copy(url = url, loading = true, error = null))
+        }
+    }
+
+    override fun onPageFinished(tabId: String, view: WebView, url: String) {
+        val title = view.title.orEmpty()
+        updateTab(tabId) {
+            val nextUrl = if (url.startsWith("http")) url else it.record.url
+            it.copy(
+                record = it.record.copy(url = nextUrl, title = title.ifBlank { it.record.title }),
+                page = it.page.copy(
+                    url = url,
+                    title = title.ifBlank { it.page.title },
+                    loading = false,
+                    progress = 100,
+                    canGoBack = view.canGoBack(),
+                    canGoForward = view.canGoForward(),
+                ),
+            )
+        }
+        if (!incognito && settingsRepo.current.saveBrowsingData && url.startsWith("http")) {
+            store.addHistory(url, title.ifBlank { url })
+        }
+        persistTabs()
+    }
+
+    override fun onHistoryChanged(tabId: String, view: WebView, url: String) {
+        updateTab(tabId) {
+            it.copy(
+                record = if (url.startsWith("http")) it.record.copy(url = url) else it.record,
+                page = it.page.copy(
+                    url = url,
+                    canGoBack = view.canGoBack(),
+                    canGoForward = view.canGoForward(),
+                ),
+            )
+        }
+    }
+
+    override fun onLoadError(tabId: String, error: PageError) {
+        updateTab(tabId) {
+            it.copy(page = it.page.copy(loading = false, error = error))
+        }
+    }
+
+    override fun onRenderProcessGone(tabId: String) {
+        // The renderer died (usually OOM). Drop the dead view; the generation bump makes
+        // Compose attach a fresh one, which reloads the tab's URL.
+        views.remove(tabId)?.let { view ->
+            (view.parent as? ViewGroup)?.removeView(view)
+            runCatching { view.destroy() }
+        }
+        _generation.value += 1
+    }
+
+    override fun onExternalScheme(url: String): Boolean {
+        val intent = runCatching {
+            if (url.startsWith("intent:")) {
+                Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+            } else {
+                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            }
+        }.getOrNull() ?: return false
+        return runCatching {
+            launchIntent(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    override fun onDownload(
+        tabId: String,
+        url: String,
+        userAgent: String?,
+        contentDisposition: String?,
+        mimeType: String?,
+        contentLength: Long,
+    ) {
+        val id = Downloads.enqueue(appContext, url, userAgent, contentDisposition, mimeType) ?: return
+        if (incognito) return
+        store.addDownload(
+            DownloadEntry(
+                id = id,
+                url = url,
+                fileName = Downloads.fileName(url, contentDisposition, mimeType),
+                mimeType = mimeType,
+                status = DownloadManager.STATUS_PENDING,
+                bytesDownloaded = 0L,
+                totalBytes = contentLength.coerceAtLeast(0L),
+                startedAt = System.currentTimeMillis(),
+            )
+        )
+    }
+
+    override fun cosmeticCssFor(url: String): String {
+        val settings = settingsRepo.current
+        if (!settings.cosmeticFiltering) return ""
+        return FilterLists.cosmeticCss(url, settings.blockAds, settings.blockTrackers)
+    }
+
+
+    fun searchEngineName(): String = searchEngine().name
+
+    private fun searchEngine() = SearchEngines.byId(settingsRepo.current.searchEngineId)
+
+
+    // ----------------------------------------------------------------- groups
+
+    fun createGroup(name: String, colorIndex: Int): String {
+        val group = TabGroup(
+            id = UUID.randomUUID().toString(),
+            name = name.ifBlank { "Group ${_ui.value.groups.size + 1}" },
+            colorIndex = colorIndex,
+        )
+        _ui.value = _ui.value.copy(groups = _ui.value.groups + group)
+        persistGroups()
+        return group.id
+    }
+
+    fun assignGroup(tabId: String, groupId: String?) {
+        updateTab(tabId) { it.copy(record = it.record.copy(groupId = groupId)) }
+        persistTabs()
+    }
+
+    fun removeGroup(groupId: String) {
+        _ui.value = _ui.value.copy(
+            groups = _ui.value.groups.filterNot { it.id == groupId },
+            tabs = _ui.value.tabs.map { tab ->
+                if (tab.record.groupId == groupId) tab.copy(record = tab.record.copy(groupId = null)) else tab
+            },
+        )
+        persistGroups()
+        persistTabs()
+    }
+
+    // ------------------------------------------------------------------ data
+
+    fun clearHistory() = store.clearHistory()
+
+    fun removeHistory(id: String) = store.removeHistory(id)
+
+    fun clearBookmarks() = store.clearBookmarks()
+
+    fun removeBookmark(id: String) = store.removeBookmark(id)
+
+    fun refreshDownloads() {
+        if (incognito) return
+        scope.launch {
+            val current = store.downloads.value
+            if (current.isEmpty()) return@launch
+            val updated = withContext(Dispatchers.IO) { Downloads.refresh(appContext, current) }
+            store.updateDownloads(updated)
+        }
+    }
+
+    fun openDownload(entry: DownloadEntry) = Downloads.open(context, entry)
+
+    fun removeDownload(id: Long) = store.removeDownload(id)
+
+    // --------------------------------------------------------------- previews
+
+    /** Captures a small preview of every live tab for the tab switcher. */
+    @Suppress("DEPRECATION")
+    suspend fun capturePreviews() {
+        if (views.isEmpty()) return
+        withContext(Dispatchers.Main) {
+            val dir = File(appContext.cacheDir, "previews").apply { mkdirs() }
+            views.forEach { (tabId, view) ->
+                if (view.width <= 0 || view.height <= 0) return@forEach
+                runCatching {
+                    val targetWidth = 360
+                    val scale = targetWidth.toFloat() / view.width
+                    val height = (view.height * scale).toInt().coerceAtLeast(1)
+                    val bitmap = Bitmap.createBitmap(targetWidth, height, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(bitmap)
+                    canvas.scale(scale, scale)
+                    view.draw(canvas)
+                    val file = File(dir, "$tabId.webp")
+                    FileOutputStream(file).use { out ->
+                        val format = if (Build.VERSION.SDK_INT >= 30) {
+                            Bitmap.CompressFormat.WEBP_LOSSY
+                        } else {
+                            Bitmap.CompressFormat.WEBP
+                        }
+                        bitmap.compress(format, 60, out)
+                    }
+                    bitmap.recycle()
+                    updateTab(tabId) { it.copy(record = it.record.copy(previewPath = file.absolutePath)) }
+                }
+            }
+            persistTabs()
+        }
+    }
+
+    // -------------------------------------------------------------- settings
+
+    private fun onSettingsChanged(settings: AppSettings) {
+        if (settings.webLanguage != appliedLanguage) {
+            appliedLanguage = settings.webLanguage
+            // Accept-Language is fixed when a WebView is created, so install the new
+            // default locale and rebuild; the tabs reload with the new header.
+            BrowserLocale.apply(BrowserLocale.resolve(settings.webLanguage))
+            rebuildViews()
+            return
+        }
+        val signature = settings.fingerprintSignature()
+        if (signature != appliedSignature) {
+            appliedSignature = signature
+            rebuildViews()
+            return
+        }
+        views.values.forEach { view ->
+            BrowseWebView.applyCookiePolicy(view, settings)
+            BrowseWebView.applySafeBrowsing(view, settings)
+            BrowseWebView.applyTheme(view, settings)
+        }
+    }
+
+    /**
+     * Recreates every WebView so the new UA/client hints/document-start scripts apply.
+     * The old views are retired for a moment instead of destroyed immediately: Compose is
+     * still laying them out in this frame, and destroying a view mid-layout crashes.
+     */
+    private fun rebuildViews() {
+        retired += views.values
+        views.clear()
+        _generation.value += 1
+        scope.launch {
+            delay(400)
+            retired.forEach { view ->
+                (view.parent as? ViewGroup)?.removeView(view)
+                runCatching { view.destroy() }
+            }
+            retired.clear()
+        }
+    }
+
+    // -------------------------------------------------------------- helpers
+
+    private fun updateTab(tabId: String, transform: (TabUi) -> TabUi) {
+        _ui.value = _ui.value.copy(
+            tabs = _ui.value.tabs.map { if (it.record.id == tabId) transform(it) else it },
+        )
+    }
+
+    private fun persistTabs() {
+        if (incognito) return
+        if (!settingsRepo.current.saveBrowsingData) return
+        store.saveTabs(_ui.value.tabs.map { it.record })
+    }
+
+    private fun persistGroups() {
+        if (incognito) return
+        store.saveGroups(_ui.value.groups)
+    }
+}
