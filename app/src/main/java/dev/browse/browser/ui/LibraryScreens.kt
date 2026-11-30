@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,11 +29,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.browse.browser.data.BookmarkEntry
 import dev.browse.browser.data.DownloadEntry
 import dev.browse.browser.data.HistoryEntry
+import dev.browse.browser.ui.theme.Emphasized
 
 @Composable
 fun HistoryScreen(
@@ -166,11 +169,17 @@ fun DownloadsScreen(
     }
 }
 
+/**
+ * Day separator in the history list.
+ *
+ * Uses the emphasized label style at `primary`: it is the only place in the list where color
+ * carries structure, because days are the one grouping the user scans for.
+ */
 @Composable
 private fun DayHeader(day: String) {
     Text(
         text = day,
-        style = MaterialTheme.typography.labelLarge,
+        style = Emphasized.labelLarge,
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.fillMaxWidth().padding(start = 20.dp, top = 16.dp, bottom = 4.dp),
     )
@@ -188,14 +197,15 @@ private fun ListRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 56.dp)
             .clickable(onClick = onClick)
-            .padding(start = 20.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            .padding(start = 20.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge,
+                style = Emphasized.bodyLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -232,12 +242,17 @@ private fun DownloadRow(
     } else {
         0f
     }
-    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .padding(start = 20.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
                     entry.fileName,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = Emphasized.bodyLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -248,7 +263,7 @@ private fun DownloadRow(
                 )
             }
             if (entry.status == DownloadManager.STATUS_SUCCESSFUL) {
-                TextButton(onClick = onOpen) { Text("Open") }
+                TextButton(onClick = onOpen) { Text("Open", style = Emphasized.labelLarge) }
             }
             IconButton(onClick = onRemove) {
                 Icon(Icons.Filled.Delete, contentDescription = "Remove")
@@ -257,6 +272,8 @@ private fun DownloadRow(
         if (entry.status == DownloadManager.STATUS_RUNNING) {
             LinearProgressIndicator(
                 progress = { fraction },
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = Color.Transparent,
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 16.dp),
             )
         }

@@ -1,27 +1,36 @@
 package dev.browse.browser.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DesktopWindows
@@ -37,9 +46,11 @@ import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,7 +71,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -70,6 +83,9 @@ import dev.browse.browser.data.SettingsRepository
 import dev.browse.browser.data.TabUi
 import dev.browse.browser.filter.FilterLists
 import dev.browse.browser.ui.theme.BrowSeTheme
+import dev.browse.browser.ui.theme.ElevationLevels
+import dev.browse.browser.ui.theme.Emphasized
+import dev.browse.browser.ui.theme.ExpressiveMotion
 import java.net.URI
 
 /** Secondary screens that render on top of the browser chrome. */
@@ -92,12 +108,28 @@ fun shareLink(context: Context, url: String?) {
     runCatching { context.startActivity(Intent.createChooser(intent, "Share link")) }
 }
 
+/**
+ * Copies [url] to the clipboard.
+ *
+ * Android 13 and newer draw their own "copied" confirmation next to the clipboard overlay, so
+ * the toast is only added below that — otherwise the user sees the same message twice.
+ */
+fun copyLink(context: Context, url: String?) {
+    if (url.isNullOrBlank()) return
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText("Link", url))
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+    }
+}
+
 
 @Composable
 fun BrowserScreen(
     controller: BrowserController,
     settingsRepo: SettingsRepository,
-    onNewIncognito: (() -> Unit)? = null,
+    /** Opens a new incognito session, starting at the given URL when one is provided. */
+    onNewIncognito: ((String?) -> Unit)? = null,
     onCloseIncognito: (() -> Unit)? = null,
 ) {
     val ui by controller.ui.collectAsState()
@@ -106,15 +138,22 @@ fun BrowserScreen(
     val bookmarks by controller.bookmarks.collectAsState()
     val history by controller.history.collectAsState()
     val downloads by controller.downloads.collectAsState()
+    val linkTarget by controller.linkTarget.collectAsState()
 
     var panel by remember { mutableStateOf<Panel?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
     var groupTarget by remember { mutableStateOf<String?>(null) }
     var confirmCloseIncognito by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
 
     val active = ui.activeTab
     val page = active?.page ?: PageState()
+
+    // Read through the collected bookmarks list rather than a store query: the star has to
+    // flip on the same frame the bookmark is added or removed, and only flow-backed state
+    // recomposes when the store changes.
+    val bookmarked = page.url != null && bookmarks.any { it.url == page.url }
 
     BackHandler(enabled = panel != null) { panel = null }
     BackHandler(enabled = panel == null && page.canGoBack) { controller.goBack() }
@@ -125,6 +164,13 @@ fun BrowserScreen(
 
     LaunchedEffect(panel) {
         if (panel == Panel.TABS) controller.capturePreviews()
+    }
+
+    // A tap on the page is invisible to Compose — the WebView consumes it — so the page reports
+    // it instead. Closing search on that touch is what makes the field behave like an omnibox:
+    // anything the user touches outside it ends the edit.
+    LaunchedEffect(controller) {
+        controller.pageTouch.collect { focusManager.clearFocus() }
     }
 
     BrowSeTheme(settings.themeMode, settings.dynamicColor) {
@@ -147,7 +193,7 @@ fun BrowserScreen(
                             menuOpen = false
                             when (action) {
                                 MenuAction.NEW_TAB -> controller.newTab()
-                                MenuAction.NEW_INCOGNITO -> onNewIncognito?.invoke()
+                                MenuAction.NEW_INCOGNITO -> onNewIncognito?.invoke(null)
                                 MenuAction.CLOSE_INCOGNITO -> confirmCloseIncognito = true
                                 MenuAction.BOOKMARKS -> panel = Panel.BOOKMARKS
                                 MenuAction.HISTORY -> panel = Panel.HISTORY
@@ -164,7 +210,7 @@ fun BrowserScreen(
                     BrowserBottomBar(
                         page = page,
                         tabCount = ui.tabs.size,
-                        bookmarked = controller.isBookmarked(),
+                        bookmarked = bookmarked,
                         onBack = controller::goBack,
                         onForward = controller::goForward,
                         onHome = controller::goHome,
@@ -173,7 +219,15 @@ fun BrowserScreen(
                     )
                 },
             ) { padding ->
-                Box(Modifier.fillMaxSize().padding(padding)) {
+                // Both regions close an open address search on any tap: the page area (start
+                // page, error overlay, download list) and the navigation bar. The tap still
+                // reaches the button or row under the finger.
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .dismissTextFocusOnTap(),
+                ) {
                     if (active == null) {
                         EmptyState("No tabs", "Open a tab to start browsing.")
                     } else if (active.record.url == null) {
@@ -190,9 +244,11 @@ fun BrowserScreen(
                         if (page.loading) {
                             LinearProgressIndicator(
                                 progress = { page.progress / 100f },
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = Color.Transparent,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(3.dp)
+                                    .height(4.dp)
                                     .align(Alignment.TopCenter),
                             )
                         }
@@ -311,6 +367,32 @@ fun BrowserScreen(
                     },
                 )
             }
+
+            linkTarget?.let { target ->
+                LinkMenuSheet(
+                    target = target,
+                    onDismiss = controller::dismissLinkTarget,
+                    onOpen = { url ->
+                        controller.dismissLinkTarget()
+                        controller.loadInput(url)
+                    },
+                    onOpenInNewTab = controller::openLinkInNewTab,
+                    onOpenIncognito = onNewIncognito?.let { open ->
+                        { url ->
+                            controller.dismissLinkTarget()
+                            open(url)
+                        }
+                    },
+                    onCopy = { url ->
+                        controller.dismissLinkTarget()
+                        copyLink(context, url)
+                    },
+                    onShare = { url ->
+                        controller.dismissLinkTarget()
+                        shareLink(context, url)
+                    },
+                )
+            }
         }
     }
 }
@@ -350,26 +432,29 @@ private fun BrowserTopBar(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
+        // The search bar grows into the space the page actions occupy while the field is
+        // focused — that is the expressive search behaviour: the container widens instead of
+        // being covered. Its 56dp height is constant in both states, so focusing cannot resize
+        // the WebView vertically. Both transitions use the theme's spring specs: the width
+        // change is spatial (it moves geometry) and the fade is an effects spring.
+        var addressFocused by remember { mutableStateOf(false) }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (incognito) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    modifier = Modifier.padding(end = 6.dp).size(36.dp),
+                FilledTonalIconButton(
+                    onClick = { onMenuAction(MenuAction.CLOSE_INCOGNITO) },
+                    modifier = Modifier.size(40.dp),
                 ) {
-                    IconButton(onClick = { onMenuAction(MenuAction.CLOSE_INCOGNITO) }) {
-                        Icon(
-                            Icons.Filled.VisibilityOff,
-                            contentDescription = "Close incognito session",
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
+                    Icon(
+                        Icons.Filled.VisibilityOff,
+                        contentDescription = "Close incognito session",
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
             AddressBar(
@@ -378,78 +463,34 @@ private fun BrowserTopBar(
                 placeholder = "Search or type URL",
                 onGo = onGo,
                 modifier = Modifier.weight(1f),
+                onFocusChange = { addressFocused = it },
             )
-            IconButton(onClick = { if (page.loading) onStop() else onReload() }) {
-                Icon(
-                    if (page.loading) Icons.Filled.Close else Icons.Filled.Refresh,
-                    contentDescription = if (page.loading) "Stop loading" else "Reload",
-                )
-            }
-            Box {
-                IconButton(onClick = { onMenuOpenChange(true) }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "Menu")
-                }
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { onMenuOpenChange(false) },
+            AnimatedVisibility(
+                visible = !addressFocused,
+                enter = fadeIn(ExpressiveMotion.defaultEffectsSpec()) +
+                    expandHorizontally(ExpressiveMotion.defaultSpatialSpec()),
+                exit = fadeOut(ExpressiveMotion.fastEffectsSpec()) +
+                    shrinkHorizontally(ExpressiveMotion.fastSpatialSpec()),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("New tab") },
-                        leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                        onClick = { onMenuAction(MenuAction.NEW_TAB) },
-                    )
-                    if (canIncognito) {
-                        DropdownMenuItem(
-                            text = { Text("New incognito tab") },
-                            leadingIcon = { Icon(Icons.Filled.VisibilityOff, contentDescription = null) },
-                            onClick = { onMenuAction(MenuAction.NEW_INCOGNITO) },
+                    IconButton(onClick = { if (page.loading) onStop() else onReload() }) {
+                        Icon(
+                            if (page.loading) Icons.Filled.Close else Icons.Filled.Refresh,
+                            contentDescription = if (page.loading) "Stop loading" else "Reload",
                         )
                     }
-                    if (incognito) {
-                        DropdownMenuItem(
-                            text = { Text("Close incognito") },
-                            leadingIcon = { Icon(Icons.Filled.VisibilityOff, contentDescription = null) },
-                            onClick = { onMenuAction(MenuAction.CLOSE_INCOGNITO) },
-                        )
-                    }
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text("Bookmarks") },
-                        leadingIcon = { Icon(Icons.Filled.Bookmarks, contentDescription = null) },
-                        onClick = { onMenuAction(MenuAction.BOOKMARKS) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("History") },
-                        leadingIcon = { Icon(Icons.Filled.History, contentDescription = null) },
-                        onClick = { onMenuAction(MenuAction.HISTORY) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Downloads") },
-                        leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
-                        onClick = { onMenuAction(MenuAction.DOWNLOADS) },
-                    )
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text(if (isDesktop) "Request mobile site" else "Request desktop site") },
-                        leadingIcon = { Icon(Icons.Filled.DesktopWindows, contentDescription = null) },
-                        onClick = { onMenuAction(MenuAction.DESKTOP) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Share") },
-                        enabled = page.url?.startsWith("http") == true,
-                        leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
-                        onClick = { onMenuAction(MenuAction.SHARE) },
-                    )
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text("Settings") },
-                        leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                        onClick = { onMenuAction(MenuAction.SETTINGS) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Close tab") },
-                        leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null) },
-                        onClick = { onMenuAction(MenuAction.CLOSE_TAB) },
+                    BrowserMenu(
+                        page = page,
+                        expanded = menuOpen,
+                        onOpen = { onMenuOpenChange(true) },
+                        onDismiss = { onMenuOpenChange(false) },
+                        incognito = incognito,
+                        isDesktop = isDesktop,
+                        canIncognito = canIncognito,
+                        onAction = onMenuAction,
                     )
                 }
             }
@@ -458,6 +499,114 @@ private fun BrowserTopBar(
 }
 
 
+/**
+ * The overflow menu for the page and browser actions.
+ *
+ * Material guidance puts overflow *actions* in a menu rather than laying them out in the app
+ * bar, so the bar itself carries only the address/search container plus two page actions:
+ * reload/stop and this menu button. Both of them collapse when the address field takes focus,
+ * which is the one moment the bar needs the full width for typing.
+ */
+@Composable
+private fun BrowserMenu(
+    page: PageState,
+    expanded: Boolean,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+    incognito: Boolean,
+    isDesktop: Boolean,
+    canIncognito: Boolean,
+    onAction: (MenuAction) -> Unit,
+) {
+    Box {
+        IconButton(onClick = onOpen) {
+            Icon(Icons.Filled.MoreVert, contentDescription = "Menu")
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismiss,
+            // The M3 menu roles spelled out: a `surface container` fill (tone, not elevation
+            // overlay), the extra-small corner of the menu spec, and shadow for the floating
+            // window. Grouping is carried by the dividers below.
+            shape = MaterialTheme.shapes.extraSmall,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            tonalElevation = ElevationLevels.level2,
+            shadowElevation = ElevationLevels.level3,
+        ) {
+            DropdownMenuItem(
+                text = { Text("New tab") },
+                leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                onClick = { onAction(MenuAction.NEW_TAB) },
+            )
+            if (canIncognito) {
+                DropdownMenuItem(
+                    text = { Text("New incognito tab") },
+                    leadingIcon = { Icon(Icons.Filled.VisibilityOff, contentDescription = null) },
+                    onClick = { onAction(MenuAction.NEW_INCOGNITO) },
+                )
+            }
+            if (incognito) {
+                DropdownMenuItem(
+                    text = { Text("Close incognito") },
+                    leadingIcon = { Icon(Icons.Filled.VisibilityOff, contentDescription = null) },
+                    onClick = { onAction(MenuAction.CLOSE_INCOGNITO) },
+                )
+            }
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("Bookmarks") },
+                leadingIcon = { Icon(Icons.Filled.Bookmarks, contentDescription = null) },
+                onClick = { onAction(MenuAction.BOOKMARKS) },
+            )
+            DropdownMenuItem(
+                text = { Text("History") },
+                leadingIcon = { Icon(Icons.Filled.History, contentDescription = null) },
+                onClick = { onAction(MenuAction.HISTORY) },
+            )
+            DropdownMenuItem(
+                text = { Text("Downloads") },
+                leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
+                onClick = { onAction(MenuAction.DOWNLOADS) },
+            )
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = {
+                    Text(if (isDesktop) "Request mobile site" else "Request desktop site")
+                },
+                leadingIcon = { Icon(Icons.Filled.DesktopWindows, contentDescription = null) },
+                onClick = { onAction(MenuAction.DESKTOP) },
+            )
+            DropdownMenuItem(
+                text = { Text("Share") },
+                enabled = page.url?.startsWith("http") == true,
+                leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                onClick = { onAction(MenuAction.SHARE) },
+            )
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("Settings") },
+                leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                onClick = { onAction(MenuAction.SETTINGS) },
+            )
+            DropdownMenuItem(
+                text = { Text("Close tab") },
+                leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null) },
+                onClick = { onAction(MenuAction.CLOSE_TAB) },
+            )
+        }
+    }
+}
+
+/**
+ * The page actions, as a Material 3 bottom app bar.
+ *
+ * The bar belongs to the navigation region, so it takes the `surface container` role across the
+ * full window width: a container tone is what separates navigation from content, and a
+ * full-bleed bar keeps the chrome reading as the frame around the page instead of a pill
+ * hovering over it. The actions are weighted evenly, and the tab counter is the single
+ * emphasized action (tonal icon button) so the row has one focal point rather than five
+ * equally weighted buttons.
+ */
 @Composable
 private fun BrowserBottomBar(
     page: PageState,
@@ -469,42 +618,63 @@ private fun BrowserBottomBar(
     onTabs: () -> Unit,
     onBookmark: () -> Unit,
 ) {
-    Surface(tonalElevation = 3.dp) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+    BottomAppBar(
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = ElevationLevels.level1,
+        contentPadding = PaddingValues(horizontal = 4.dp),
+        modifier = Modifier.dismissTextFocusOnTap(),
+    ) {
+        BottomAction {
             IconButton(onClick = onBack, enabled = page.canGoBack) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
+        }
+        BottomAction {
             IconButton(onClick = onForward, enabled = page.canGoForward) {
-                Icon(Icons.Filled.ArrowForward, contentDescription = "Forward")
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Forward")
             }
+        }
+        BottomAction {
             IconButton(onClick = onHome) {
                 Icon(Icons.Filled.Home, contentDescription = "Start page")
             }
+        }
+        BottomAction {
             IconButton(onClick = onBookmark, enabled = page.url?.startsWith("http") == true) {
                 Icon(
                     if (bookmarked) Icons.Filled.Star else Icons.Filled.StarBorder,
                     contentDescription = if (bookmarked) "Remove bookmark" else "Add bookmark",
                 )
             }
-            IconButton(onClick = onTabs) {
+        }
+        BottomAction {
+            FilledTonalIconButton(onClick = onTabs) {
                 Box(
                     modifier = Modifier
-                        .size(24.dp)
-                        .border(2.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(6.dp)),
+                        .size(26.dp)
+                        .border(
+                            2.dp,
+                            MaterialTheme.colorScheme.onSecondaryContainer,
+                            RoundedCornerShape(7.dp),
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(tabCount.toString(), style = MaterialTheme.typography.labelMedium)
+                    Text(tabCount.toString(), style = Emphasized.labelMedium)
                 }
             }
         }
     }
+}
+
+/**
+ * One evenly weighted slot in the bottom app bar.
+ *
+ * The weight sits on a wrapper rather than on the icon button, so each action gets an equal
+ * share of the width while the button keeps its 48dp touch target.
+ */
+@Composable
+private fun RowScope.BottomAction(content: @Composable () -> Unit) {
+    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { content() }
 }
 
 @Composable
@@ -522,20 +692,33 @@ private fun WebContent(controller: BrowserController, tab: TabUi, generation: In
 private fun ErrorOverlay(error: PageError, onRetry: () -> Unit, onHome: () -> Unit) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(32.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Icon(
-                Icons.Filled.Warning,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(48.dp),
-            )
+            // A tonal circle behind the icon: the error state is a hero moment, and the
+            // container tone keeps the 48dp glyph from floating unanchored on the page.
+            Surface(
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(96.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Filled.Warning,
+                        contentDescription = null,
+                        modifier = Modifier.size(40.dp),
+                    )
+                }
+            }
             Text(
                 "This page could not load",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 16.dp),
+                style = Emphasized.headlineSmall,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 24.dp),
             )
             Text(
                 "${error.description} (${error.code})",
@@ -554,7 +737,7 @@ private fun ErrorOverlay(error: PageError, onRetry: () -> Unit, onHome: () -> Un
                 )
             }
             Row(
-                modifier = Modifier.padding(top = 20.dp),
+                modifier = Modifier.padding(top = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Button(onClick = onRetry) { Text("Try again") }

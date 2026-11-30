@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -36,12 +35,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.browse.browser.data.AppSettings
 import dev.browse.browser.data.Shortcut
+import dev.browse.browser.ui.theme.ElevationLevels
+import dev.browse.browser.ui.theme.Emphasized
 import java.util.Calendar
 
 private val DefaultShortcuts = listOf(
@@ -67,7 +67,9 @@ private fun greeting(): String {
  * The start page: greeting, search box, shortcuts and most-visited sites.
  *
  * It is drawn with its own gradient rather than Material surfaces because it stands in
- * for a web page, not for app chrome.
+ * for a web page, not for app chrome. The type still comes from the M3 scale — the greeting and
+ * the section labels use the emphasized variants — and the tiles use the M3 shape scale, so the
+ * page reads as part of the app even though its background is not a theme surface.
  */
 @Composable
 fun NewTabPage(
@@ -95,8 +97,7 @@ fun NewTabPage(
     ) {
         Text(
             greeting(),
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.SemiBold,
+            style = Emphasized.headlineMedium,
             color = Color.White,
             textAlign = TextAlign.Center,
         )
@@ -113,7 +114,7 @@ fun NewTabPage(
             Row(
                 modifier = Modifier
                     .padding(top = 12.dp)
-                    .background(Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+                    .background(Color.White.copy(alpha = 0.14f), MaterialTheme.shapes.extraLarge)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -124,7 +125,7 @@ fun NewTabPage(
                     tint = Color.White,
                     modifier = Modifier.size(16.dp),
                 )
-                Text("Incognito", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                Text("Incognito", style = Emphasized.labelLarge, color = Color.White)
             }
         }
 
@@ -162,7 +163,7 @@ fun NewTabPage(
             Spacer(Modifier.height(8.dp))
             Text(
                 "Frequently visited",
-                style = MaterialTheme.typography.labelLarge,
+                style = Emphasized.labelLarge,
                 color = Color.White.copy(alpha = 0.7f),
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             )
@@ -193,13 +194,16 @@ private fun SearchField(
     engine: String,
     onGo: () -> Unit,
 ) {
+    // page-content styling (a light container on the gradient), but the M3 search geometry:
+    // the extra-large shape and the elevation that makes it float over the page.
     Surface(
-        shape = RoundedCornerShape(28.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         color = Color.White.copy(alpha = 0.94f),
+        shadowElevation = ElevationLevels.level2,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier.height(56.dp).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Filled.Search, contentDescription = null, tint = Color(0xFF1F6F8B))
@@ -241,7 +245,7 @@ private fun ShortcutTile(
     onClick: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.large,
         color = Color.White.copy(alpha = 0.12f),
         modifier = modifier,
         onClick = onClick,
@@ -253,13 +257,12 @@ private fun ShortcutTile(
         ) {
             Text(
                 shortcut.label.take(1).uppercase(),
-                style = MaterialTheme.typography.titleMedium,
+                style = Emphasized.titleMedium,
                 color = Color.White,
-                fontWeight = FontWeight.Bold,
             )
             Text(
                 shortcut.label,
-                style = MaterialTheme.typography.labelMedium,
+                style = Emphasized.labelMedium,
                 color = Color.White.copy(alpha = 0.85f),
                 maxLines = 1,
                 textAlign = TextAlign.Center,
@@ -274,8 +277,8 @@ private fun FrequentRow(host: String, title: String, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp)
-            .background(Color.White.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .background(Color.White.copy(alpha = 0.10f), MaterialTheme.shapes.large)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -293,15 +296,15 @@ private fun FrequentRow(host: String, title: String, onClick: () -> Unit) {
             )
         }
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = MaterialTheme.shapes.extraLarge,
             color = Color.White.copy(alpha = 0.16f),
             onClick = onClick,
         ) {
             Text(
                 "Open",
-                style = MaterialTheme.typography.labelLarge,
+                style = Emphasized.labelLarge,
                 color = Color.White,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
             )
         }
     }

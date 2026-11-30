@@ -36,8 +36,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,6 +50,14 @@ import java.util.UUID
 
 /** Bridges a page's file input to the activity's document picker. */
 typealias FileChooserHandler = (WebChromeClient.FileChooserParams, ValueCallback<Array<Uri>>) -> Unit
+
+/**
+ * A link the user long-pressed in a page.
+ *
+ * `text` is the anchor's visible label, which is often more meaningful than the URL as the
+ * sheet's title; it may be blank when the anchor is an image.
+ */
+data class LinkTarget(val url: String, val text: String)
 
 /**
  * Owns the tab model and the live WebViews.
@@ -73,6 +84,25 @@ class BrowserController(
     /** Incremented when every WebView must be recreated (identity or script changes). */
     private val _generation = MutableStateFlow(0)
     val generation: StateFlow<Int> = _generation.asStateFlow()
+
+    /**
+     * The long-pressed link whose action sheet is open, or null.
+     *
+     * Kept next to the tab model rather than in Compose state: the WebView bridge, the tab
+     * callbacks and the sheet all have to agree on it, and navigation clears it.
+     */
+    private val _linkTarget = MutableStateFlow<LinkTarget?>(null)
+    val linkTarget: StateFlow<LinkTarget?> = _linkTarget.asStateFlow()
+
+    /**
+     * Emits for each touch that lands on a page.
+     *
+     * Compose never sees those touches — the WebView consumes them — so the page reports them
+     * here and the chrome uses the signal to close search, exactly as a tap on the page does in
+     * any other browser. Replayed to nobody: a touch with no search open is not worth keeping.
+     */
+    private val _pageTouch = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val pageTouch: SharedFlow<Unit> = _pageTouch.asSharedFlow()
 
     val settings: StateFlow<AppSettings> = settingsRepo.settings
     val history: StateFlow<List<HistoryEntry>> = store.history
@@ -192,6 +222,7 @@ class BrowserController(
 
     fun selectTab(tabId: String) {
         if (_ui.value.activeTabId == tabId) return
+        _linkTarget.value = null
         val now = System.currentTimeMillis()
         _ui.value = _ui.value.copy(
             tabs = _ui.value.tabs.map {
@@ -265,6 +296,7 @@ class BrowserController(
     fun loadInput(input: String) {
         val url = normalize(input)
         if (url.isEmpty()) return
+        _linkTarget.value = null
         val tabId = _ui.value.activeTabId ?: run {
             newTab(url)
             return
@@ -316,10 +348,26 @@ class BrowserController(
         return store.toggleBookmark(url, page.title)
     }
 
-    fun isBookmarked(): Boolean = store.isBookmarked(_ui.value.activeTab?.page?.url)
-
     fun frequentSites(limit: Int = 6): List<Pair<String, String>> =
         if (incognito) emptyList() else store.frequentSites(limit)
+
+    // ------------------------------------------------------------------ links
+
+    override fun onLinkLongPressed(tabId: String, url: String, text: String) {
+        // A background tab's bridge must not open a sheet over the page the user is looking at.
+        if (tabId != _ui.value.activeTabId) return
+        _linkTarget.value = LinkTarget(url, text)
+    }
+
+    fun dismissLinkTarget() {
+        _linkTarget.value = null
+    }
+
+    /** Opens [url] in a new tab and switches to it, like the tab switcher's "+". */
+    fun openLinkInNewTab(url: String) {
+        _linkTarget.value = null
+        newTab(url = normalize(url))
+    }
 
     // ---------------------------------------------------------------- WebViews
 
@@ -348,6 +396,8 @@ class BrowserController(
             downloadListener = { url, userAgent, contentDisposition, mimeType, contentLength ->
                 onDownload(tabId, url, userAgent, contentDisposition, mimeType, contentLength)
             },
+            onLinkLongPress = { url, text -> onLinkLongPressed(tabId, url, text) },
+            onPageTouch = { _pageTouch.tryEmit(Unit) },
         )
         views[tabId] = view
         val record = _ui.value.tabs.firstOrNull { it.record.id == tabId }?.record

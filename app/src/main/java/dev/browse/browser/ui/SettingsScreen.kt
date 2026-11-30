@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -24,6 +25,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -37,6 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.browse.browser.BuildConfig
 import dev.browse.browser.data.AppSettings
@@ -46,6 +51,7 @@ import dev.browse.browser.data.SettingsRepository
 import dev.browse.browser.data.Shortcut
 import dev.browse.browser.data.ThemeMode
 import dev.browse.browser.filter.FilterStatus
+import dev.browse.browser.ui.theme.Emphasized
 import dev.browse.browser.web.BrowserLocale
 import dev.browse.browser.web.FingerprintProfiles
 
@@ -70,20 +76,28 @@ private fun ChoiceDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = { Text(title, style = Emphasized.headlineSmall) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 options.forEachIndexed { index, label ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 56.dp)
                             .clickable { onSelect(index) }
-                            .padding(vertical = 10.dp),
+                            .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(selected = index == selectedIndex, onClick = null)
                         Spacer(Modifier.width(8.dp))
-                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            label,
+                            style = if (index == selectedIndex) {
+                                Emphasized.bodyLarge
+                            } else {
+                                MaterialTheme.typography.bodyLarge
+                            },
+                        )
                     }
                 }
             }
@@ -191,42 +205,46 @@ fun SettingsScreen(
 
             SectionCard("Shortcuts") {
                 settings.customShortcuts.forEach { shortcut ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                            Text(shortcut.label, style = MaterialTheme.typography.bodyLarge)
+                    ListItem(
+                        headlineContent = {
+                            Text(shortcut.label, style = Emphasized.bodyLarge)
+                        },
+                        supportingContent = {
                             Text(
                                 shortcut.url,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                        }
-                        IconButton(
-                            onClick = {
-                                repo.update { s -> s.copy(customShortcuts = s.customShortcuts - shortcut) }
-                            },
-                        ) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Remove shortcut")
-                        }
-                    }
+                        },
+                        trailingContent = {
+                            IconButton(
+                                onClick = {
+                                    repo.update { s ->
+                                        s.copy(customShortcuts = s.customShortcuts - shortcut)
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Remove shortcut")
+                            }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
-                Row(
+                ListItem(
+                    headlineContent = { Text("Add shortcut", style = Emphasized.bodyLarge) },
+                    leadingContent = {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
                             shortcutDraft = Shortcut("", "")
                             dialog = SettingsDialog.SHORTCUT
-                        }
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Add shortcut", style = MaterialTheme.typography.bodyLarge)
-                }
+                        },
+                )
                 if (settings.customShortcuts.isEmpty()) {
                     Text(
                         "The default shortcuts are shown until you add your own.",
@@ -322,7 +340,8 @@ fun SettingsScreen(
                                         FingerprintMode.OFF -> "Off"
                                         FingerprintMode.RANDOM -> "Random"
                                         FingerprintMode.CUSTOM -> "Custom"
-                                    }
+                                    },
+                                    style = Emphasized.labelLarge,
                                 )
                             },
                         )
@@ -507,7 +526,7 @@ fun SettingsScreen(
 
         SettingsDialog.RESET -> AlertDialog(
             onDismissRequest = { dialog = null },
-            title = { Text("Reset all settings?") },
+            title = { Text("Reset all settings?", style = Emphasized.headlineSmall) },
             text = { Text("Every preference returns to its default. History and bookmarks are kept.") },
             confirmButton = {
                 TextButton(
@@ -531,7 +550,7 @@ private fun GreetingDialog(initial: String, onDismiss: () -> Unit, onSave: (Stri
     var name by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Greeting name") },
+        title = { Text("Greeting name", style = Emphasized.headlineSmall) },
         text = {
             OutlinedTextField(
                 value = name,
@@ -552,7 +571,7 @@ private fun ShortcutDialog(initial: Shortcut, onDismiss: () -> Unit, onSave: (Sh
     var url by remember { mutableStateOf(initial.url) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add shortcut") },
+        title = { Text("Add shortcut", style = Emphasized.headlineSmall) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.util.Log
+import android.view.MotionEvent
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.WebChromeClient
@@ -30,7 +31,7 @@ object BrowseWebView {
     /** Used by "Request desktop site". */
     const val DESKTOP_USER_AGENT = DesktopUa.USER_AGENT
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     fun create(
         context: Context,
         settings: AppSettings,
@@ -38,6 +39,8 @@ object BrowseWebView {
         client: WebViewClient,
         chromeClient: WebChromeClient,
         downloadListener: DownloadListener,
+        onLinkLongPress: (url: String, text: String) -> Unit = { _, _ -> },
+        onPageTouch: () -> Unit = {},
     ): WebView {
         val webView = WebView(context)
         val profile = FingerprintProfiles.resolve(settings)
@@ -46,6 +49,16 @@ object BrowseWebView {
         webView.webViewClient = client
         webView.webChromeClient = chromeClient
         webView.setDownloadListener(downloadListener)
+        // The page owns every touch that lands on it, so Compose cannot notice a tap that
+        // should close the address search. Reporting the down event without claiming it keeps
+        // the WebView's own scrolling, selection and link handling exactly as it was.
+        webView.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) onPageTouch()
+            false
+        }
+        // Attached before the first navigation: the interface has to exist by the time the
+        // document-start script runs, and that happens as the page is created.
+        webView.addJavascriptInterface(LinkPressBridge(onLinkLongPress), LinkPressBridge.NAME)
         webView.isVerticalScrollBarEnabled = true
         webView.settings.apply {
             javaScriptEnabled = settings.javaScriptEnabled
@@ -169,6 +182,9 @@ object BrowseWebView {
                 append("window.__BROWSE_PRIVACY__={doNotTrack:true,gpc:true};\n")
                 append(asset(context, "privacy.js")).append('\n')
             }
+            // Long press reports through the bridge installed in [create]; the script no-ops
+            // when the bridge is missing, so it can be appended unconditionally.
+            append(asset(context, LinkPressBridge.BROWSE_LINK_SCRIPT)).append('\n')
         }
         if (script.isBlank()) return
         runCatching { WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*")) }

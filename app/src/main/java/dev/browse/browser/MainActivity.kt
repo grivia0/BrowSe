@@ -71,8 +71,12 @@ class MainActivity : ComponentActivity() {
             BrowserScreen(
                 controller = controller,
                 settingsRepo = app.settings,
-                onNewIncognito = {
-                    startActivity(Intent(this, IncognitoActivity::class.java))
+                onNewIncognito = { url ->
+                    val intent = Intent(this, IncognitoActivity::class.java)
+                    // The incognito activity loads `intent.data`, so "open link in incognito"
+                    // starts that session directly on the link instead of on the start page.
+                    if (!url.isNullOrBlank()) intent.data = Uri.parse(url)
+                    startActivity(intent)
                 },
             )
         }
@@ -117,8 +121,9 @@ class MainActivity : ComponentActivity() {
         runCatching {
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()
+            // Form data lives in the WebStorage partition since API 26, so deleting the
+            // storage covers what the deprecated WebViewDatabase.clearFormData() cleared.
             WebStorage.getInstance().deleteAllData()
-            WebViewDatabase.getInstance(this).clearFormData()
             WebViewDatabase.getInstance(this).clearHttpAuthUsernamePassword()
         }
     }

@@ -170,9 +170,6 @@ class BrowserStore(context: Context, private val persistent: Boolean = true) {
 
     // -------------------------------------------------------------- bookmarks
 
-    fun isBookmarked(url: String?): Boolean =
-        url != null && _bookmarks.value.any { it.url == url }
-
     /** Adds or removes [url]; returns true when it is now bookmarked. */
     fun toggleBookmark(url: String, title: String): Boolean {
         val existing = _bookmarks.value.firstOrNull { it.url == url }

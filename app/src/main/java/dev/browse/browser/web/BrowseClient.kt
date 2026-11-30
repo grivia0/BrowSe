@@ -27,6 +27,9 @@ interface PageHost {
     fun onExternalScheme(url: String): Boolean
     fun onDownload(tabId: String, url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, contentLength: Long)
     fun cosmeticCssFor(url: String): String
+
+    /** The user held a link in [tabId]; surface the link action sheet. */
+    fun onLinkLongPressed(tabId: String, url: String, text: String)
 }
 
 /**
@@ -97,12 +100,14 @@ class BrowseClient(
         document.track(url)
         host.onPageCommitted(tabId, view, url)
         injectCosmeticCss(view, url)
+        injectLinkLongPress(view)
     }
 
     override fun onPageFinished(view: WebView, url: String?) {
         url ?: return
         document.track(url)
         injectCosmeticCss(view, url)
+        injectLinkLongPress(view)
         host.onPageFinished(tabId, view, url)
     }
 
@@ -157,6 +162,20 @@ class BrowseClient(
             "(document.head||document.documentElement).appendChild(d);}" +
             "d.textContent=${JSONObject.quote(css)};" +
             "}catch(e){}})();"
+        view.evaluateJavascript(script, null)
+    }
+
+    /**
+     * Installs the long-press link listener.
+     *
+     * The script is normally a document-start script (see `BrowseWebView`), which is the only way
+     * to be listening before the page's own handlers. WebViews without
+     * `WebViewFeature.DOCUMENT_START_SCRIPT` never ran it, so it is also evaluated here; the
+     * script is idempotent, so on a capable WebView this is a no-op check.
+     */
+    private fun injectLinkLongPress(view: WebView) {
+        val script = BrowseWebView.asset(view.context, LinkPressBridge.BROWSE_LINK_SCRIPT)
+        if (script.isBlank()) return
         view.evaluateJavascript(script, null)
     }
 
