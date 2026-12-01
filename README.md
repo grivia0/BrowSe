@@ -414,7 +414,8 @@ One rule outranks the rest: **never change the key once a build is out.** Androi
 an update whose signature matches, so a new key means every existing user has to uninstall
 first. Keep the keystore and its passwords backed up together.
 
-Ready-made builds are attached to [Releases](https://github.com/grivia0/BrowSe/releases).
+Ready-made builds are attached to [Releases](https://github.com/grivia0/BrowSe/releases); the
+notes for a given version live in [`docs/releases/`](docs/releases/).
 
 ---
 
@@ -453,7 +454,9 @@ BrowSe/
 │       │   │   └── web/                 WebView factory, clients, bridges, downloads, locale
 │       │   └── res/                     launcher artwork, themes
 │       └── test/                        JVM unit tests
+├── LICENSE                               MIT licence
 ├── docs/readme/                          README artwork
+├── docs/releases/                        release notes, one file per version
 └── gradle/, build.gradle.kts            toolchain and module config
 ```
 
@@ -487,10 +490,19 @@ off — while staying compatible with ordinary sites.
 - **No sync, extensions, reader mode or PDF export.** The goal is a small browser that
   is fully understandable, not a Chromium feature clone.
 - **UI is verified by build and manual QA.** There are no instrumented tests yet.
-- **No licence file yet** — add one before publishing builds.
 
 Planned next: filter-list refresh, find-in-page, and instrumented Compose tests for the
 tab model.
+
+---
+
+## License
+
+BrowSe is released under the [MIT License](LICENSE) — use it, fork it, ship it.
+
+The bundled filter lists keep their own licences: EasyList and EasyPrivacy are dual-licensed
+under GPLv3 and CC BY-SA 3.0, and the uBlock Origin lists are GPLv3. They are shipped as
+unmodified snapshots in `app/src/main/assets/filters/`.
 
 ---
 
@@ -498,6 +510,3 @@ tab model.
 <sub>Built with Kotlin, Jetpack Compose and Material 3 Expressive. Filter lists © the
 EasyList and uBlock Origin contributors, used under their respective licences.</sub>
 </div>
-
-
-
