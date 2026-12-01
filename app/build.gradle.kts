@@ -1,10 +1,26 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+/*
+ * Release signing.
+ *
+ * The keystore is deliberately not in this repository: `keystore.properties` is untracked and
+ * carries the store path plus both passwords (see keystore.properties.example). When the file
+ * is absent — a fresh clone, CI, anyone building for themselves — the release build falls back
+ * to the debug key so `assembleRelease` still produces an installable APK, and Gradle warns
+ * when that fallback is about to be used for a release artefact.
+ */
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.isFile) keystorePropertiesFile.inputStream().use(::load)
+}
+val hasReleaseKey = keystoreProperties.getProperty("storeFile")?.isNotBlank() == true
 
 android {
     namespace = "dev.browse.browser"
@@ -25,6 +41,18 @@ android {
         buildConfig = true
     }
 
+    signingConfigs {
+        if (hasReleaseKey) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias", "browse")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+                    ?: keystoreProperties.getProperty("storePassword")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
@@ -40,10 +68,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Sideload-only project: sign the release build with the debug key so
-            // `assembleRelease` produces an installable APK. Swap in a real
-            // keystore before distributing.
-            signingConfig = signingConfigs.getByName("debug")
+            // Published APKs are signed with the project's release key. A checkout without
+            // keystore.properties falls back to the debug key so the build still runs.
+            signingConfig = if (hasReleaseKey) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
@@ -102,4 +133,17 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+}
+
+// A release artefact signed with the debug key is only useful locally, so say so instead of
+// letting it slip into a release upload unnoticed.
+tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
+    if (!hasReleaseKey) {
+        doFirst {
+            logger.warn(
+                "keystore.properties is missing: this release artefact is signed with the " +
+                    "debug key. See keystore.properties.example."
+            )
+        }
+    }
 }

@@ -380,10 +380,39 @@ APK lands at 47 MB. Of the 4.2 MB that remain, the four bundled filter lists are
 compressed and the dex is ~2.5 MB. The first release build needs network access once for
 `compose-group-mapping`; after that it works offline like the debug build.
 
-The release APK is signed with the **debug** key — deliberate, so `assembleRelease` produces
-something installable without you owning a keystore. Before publishing widely, put a real
-keystore in `app/build.gradle.kts`: a debug-key build cannot be updated by anyone else's
-signature, and Play Store will not accept it.
+### Signing
+
+Release APKs are signed with the project's own key — `CN=BrowSe, OU=Android Release` — a
+4096-bit RSA certificate valid until 2056. The keystore is **not** in this repository: Gradle
+reads `keystore.properties` from the repository root, which is untracked (`.gitignore` also
+covers `*.jks`, `*.keystore` and `*.p12`).
+
+```properties
+storeFile=/path/to/browse-release.jks   # resolved against the repo root; absolute is fine
+storePassword=…
+keyAlias=browse
+keyPassword=…                           # a PKCS12 store needs this to equal storePassword
+```
+
+To sign as yourself, generate a key and copy the template:
+
+```bash
+keytool -genkeypair -v -keystore ~/keystores/browse-release.jks \
+  -storetype PKCS12 -alias browse -keyalg RSA -keysize 4096 -validity 10950
+cp keystore.properties.example keystore.properties   # then edit path and passwords
+```
+
+Without `keystore.properties` the release build falls back to the debug key, so a fresh clone
+still produces an installable APK — Gradle warns when that happens, because a debug-signed
+artefact should never end up in a release upload. To check a download:
+
+```bash
+apksigner verify --print-certs BrowSe-1.0.0.apk
+```
+
+One rule outranks the rest: **never change the key once a build is out.** Android only installs
+an update whose signature matches, so a new key means every existing user has to uninstall
+first. Keep the keystore and its passwords backed up together.
 
 Ready-made builds are attached to [Releases](https://github.com/grivia0/BrowSe/releases).
 
@@ -425,9 +454,11 @@ BrowSe/
 │       │   └── res/                     launcher artwork, themes
 │       └── test/                        JVM unit tests
 ├── docs/readme/                          README artwork
-├── tools/                                launcher icon generator
 └── gradle/, build.gradle.kts            toolchain and module config
 ```
+
+Launcher icons are checked in as generated PNGs (`res/mipmap-*`), so building needs no image
+tooling.
 
 ---
 

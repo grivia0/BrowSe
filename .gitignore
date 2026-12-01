@@ -13,3 +13,9 @@ local.properties
 .kotlin
 __pycache__/
 *.pyc
+
+# Release signing material — never commit a keystore or its passwords.
+/keystore.properties
+*.jks
+*.keystore
+*.p12
