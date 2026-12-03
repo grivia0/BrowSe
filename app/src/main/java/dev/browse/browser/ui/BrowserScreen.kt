@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.AddToHomeScreen
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -81,15 +83,17 @@ import dev.browse.browser.data.PageError
 import dev.browse.browser.data.PageState
 import dev.browse.browser.data.SettingsRepository
 import dev.browse.browser.data.TabUi
+import dev.browse.browser.data.vault.PasswordVault
 import dev.browse.browser.filter.FilterLists
 import dev.browse.browser.ui.theme.BrowSeTheme
 import dev.browse.browser.ui.theme.ElevationLevels
 import dev.browse.browser.ui.theme.Emphasized
 import dev.browse.browser.ui.theme.ExpressiveMotion
+import dev.browse.browser.web.WebAppShortcuts
 import java.net.URI
 
 /** Secondary screens that render on top of the browser chrome. */
-enum class Panel { TABS, SETTINGS, HISTORY, BOOKMARKS, DOWNLOADS }
+enum class Panel { TABS, SETTINGS, HISTORY, BOOKMARKS, DOWNLOADS, PASSWORDS }
 
 /** Address-bar text: host, unless the user asked for full URLs. */
 fun displayUrl(url: String?, full: Boolean): String {
@@ -131,6 +135,8 @@ fun BrowserScreen(
     /** Opens a new incognito session, starting at the given URL when one is provided. */
     onNewIncognito: ((String?) -> Unit)? = null,
     onCloseIncognito: (() -> Unit)? = null,
+    /** Null in incognito, which must not touch stored credentials. */
+    vault: PasswordVault? = null,
 ) {
     val ui by controller.ui.collectAsState()
     val settings by controller.settings.collectAsState()
@@ -139,6 +145,7 @@ fun BrowserScreen(
     val history by controller.history.collectAsState()
     val downloads by controller.downloads.collectAsState()
     val linkTarget by controller.linkTarget.collectAsState()
+    val desktopTabs by controller.desktopTabs.collectAsState()
 
     var panel by remember { mutableStateOf<Panel?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -187,7 +194,7 @@ fun BrowserScreen(
                         onGo = controller::loadInput,
                         onReload = controller::reload,
                         onStop = controller::stopLoading,
-                        isDesktop = controller.isDesktopMode(),
+                        isDesktop = active?.let { tab -> tab.record.id in desktopTabs } == true,
                         canIncognito = onNewIncognito != null,
                         onMenuAction = { action ->
                             menuOpen = false
@@ -199,6 +206,22 @@ fun BrowserScreen(
                                 MenuAction.HISTORY -> panel = Panel.HISTORY
                                 MenuAction.DOWNLOADS -> panel = Panel.DOWNLOADS
                                 MenuAction.DESKTOP -> controller.toggleDesktopMode()
+                                MenuAction.ADD_TO_HOME -> {
+                                    val url = page.url?.takeIf { it.startsWith("http") }
+                                    if (url != null) {
+                                        val message = when (
+                                            WebAppShortcuts.pin(context, url, page.title)
+                                        ) {
+                                            WebAppShortcuts.Result.REQUESTED ->
+                                                "Confirm the shortcut on your home screen"
+                                            WebAppShortcuts.Result.UNSUPPORTED ->
+                                                "This launcher does not support shortcuts"
+                                            WebAppShortcuts.Result.INVALID ->
+                                                "This page cannot be added"
+                                        }
+                                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                                 MenuAction.SHARE -> shareLink(context, page.url)
                                 MenuAction.SETTINGS -> panel = Panel.SETTINGS
                                 MenuAction.CLOSE_TAB -> active?.let { controller.closeTab(it.record.id) }
@@ -293,6 +316,7 @@ fun BrowserScreen(
                         onClearBookmarks = controller::clearBookmarks,
                         onOpenHistory = { panel = Panel.HISTORY },
                         onOpenBookmarks = { panel = Panel.BOOKMARKS },
+                        onOpenPasswords = vault?.let { { panel = Panel.PASSWORDS } },
                     )
                 }
 
@@ -325,6 +349,10 @@ fun BrowserScreen(
                     onRemove = controller::removeDownload,
                     onRefresh = controller::refreshDownloads,
                 )
+
+                Panel.PASSWORDS -> vault?.let { store ->
+                    PasswordScreen(vault = store, onBack = { panel = null })
+                }
 
                 null -> Unit
             }
@@ -405,6 +433,7 @@ private enum class MenuAction {
     HISTORY,
     DOWNLOADS,
     DESKTOP,
+    ADD_TO_HOME,
     SHARE,
     SETTINGS,
     CLOSE_TAB,
@@ -573,8 +602,24 @@ private fun BrowserMenu(
                 text = {
                     Text(if (isDesktop) "Request mobile site" else "Request desktop site")
                 },
-                leadingIcon = { Icon(Icons.Filled.DesktopWindows, contentDescription = null) },
+                // The icon carries the state as well as the label: a phone glyph next to
+                // "Request mobile site" makes the way back obvious without reading the row.
+                leadingIcon = {
+                    Icon(
+                        if (isDesktop) Icons.Filled.Smartphone else Icons.Filled.DesktopWindows,
+                        contentDescription = null,
+                    )
+                },
+                enabled = page.url?.startsWith("http") == true,
                 onClick = { onAction(MenuAction.DESKTOP) },
+            )
+            DropdownMenuItem(
+                text = { Text("Add to home screen") },
+                leadingIcon = {
+                    Icon(Icons.AutoMirrored.Filled.AddToHomeScreen, contentDescription = null)
+                },
+                enabled = page.url?.startsWith("http") == true,
+                onClick = { onAction(MenuAction.ADD_TO_HOME) },
             )
             DropdownMenuItem(
                 text = { Text("Share") },
@@ -678,7 +723,7 @@ private fun RowScope.BottomAction(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun WebContent(controller: BrowserController, tab: TabUi, generation: Int) {
+internal fun WebContent(controller: BrowserController, tab: TabUi, generation: Int) {
     key(tab.record.id, generation) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),

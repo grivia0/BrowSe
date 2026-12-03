@@ -31,7 +31,7 @@ platform WebView does the rendering, and everything the user actually touches �
 chrome, the tab model, the menus, the privacy layer — is app code you can read in a
 sitting.
 
-- **No engine fork, no bundled Chromium.** 35 Kotlin files, about 7,400 lines, one Gradle
+- **No engine fork, no bundled Chromium.** 43 Kotlin files, about 9,300 lines, one Gradle
   module, and no runtime dependencies beyond AndroidX.
 - **Chromium-grade privacy plumbing, hand-built.** Filter lists are parsed into a
   token-indexed matcher, cosmetic rules become injected CSS, and the identity WebView
@@ -121,6 +121,26 @@ country from the request.
 
 </td>
 </tr>
+<tr>
+<td width="50%" valign="top">
+
+<strong>Web apps from the home screen</strong>
+
+A pinned shortcut opens the page in its own task with BrowSe's engine: no address bar,
+no tabs, back walks the site's history — and the filter lists, fingerprint profile and
+cookie rules still apply, which a site-installed PWA would not give you.
+
+</td>
+<td width="50%" valign="top">
+
+<strong>Encrypted password vault</strong>
+
+AES-256-GCM under a key held by the Android Keystore, so pulling the file off the device
+yields nothing. Exports are encrypted with a passphrase you choose (PBKDF2 + AES-GCM);
+imports read Chrome, Bitwarden and Firefox JSON or CSV.
+
+</td>
+</tr>
 </table>
 
 ---
@@ -132,9 +152,11 @@ country from the request.
 | **Browser** | Address/search container, reload-or-stop and overflow actions in the top bar; back, forward, start page, bookmark star and the tab counter in the bottom app bar. |
 | **Start page** | Time-aware greeting, search field, shortcut grid and most-visited sites on one of three gradients (`Aurora`, `Midnight`, `Plain`). |
 | **Tab switcher** | `ListItem` rows with live previews, group chips, per-tab options and a new-tab FAB. |
-| **Overflow menu** | New tab / incognito, library entries, desktop site, share, settings and close tab — grouped by dividers, destructive item in the `error` role. |
+| **Overflow menu** | New tab / incognito, library entries, desktop-or-mobile toggle, add to home screen, share, settings and close tab — grouped by dividers, destructive item in the `error` role. |
 | **Link sheet** | Modal sheet raised by a long press on a link, with the target's label as the title. |
 | **Settings** | M3 preference lists: general, appearance, shortcuts, privacy & security, fingerprint, data. |
+| **Passwords** | Searchable vault list with reveal and copy per row, an add/edit dialog, and import/export in the app bar. |
+| **Web app** | The page alone, with a slim bar for title, back, reload and the way back to the full browser. |
 | **History / Bookmarks / Downloads** | Grouped lists with per-row removal and a clear-all action in the app bar. |
 | **Error overlay** | Tonal hero card with the WebView error code, failing URL and retry / start-page actions. |
 
@@ -435,6 +457,7 @@ Pure-JVM JUnit 4 tests — no Robolectric, no device required:
 | `BrowserLocaleTest` | Language-tag resolution for `Accept-Language` |
 | `DocumentUrlTrackerTest` | Which document a subresource is attributed to |
 | `FingerprintProfileTest` | Seed determinism and UA / client-hint consistency |
+| `VaultCodecTest` | Export envelope round-trip, wrong passphrase rejected, Chrome/Bitwarden/Firefox JSON and CSV parsing, merge by site+username |
 
 ---
 
@@ -447,7 +470,9 @@ BrowSe/
 │       ├── main/
 │       │   ├── assets/                  filter lists, fingerprint.js, privacy.js, long_press.js
 │       │   ├── java/dev/browse/browser/
+│       │   │   ├── MainActivity.kt      tabbed browser (plus IncognitoActivity, WebAppActivity)
 │       │   │   ├── data/                settings, JSON store, models, search engines
+│       │   │   │   └── vault/           password store, export envelope, import parsers
 │       │   │   ├── filter/              list parser, matcher, cosmetic index
 │       │   │   ├── ui/                  Compose screens, BrowserController, shared M3 blocks
 │       │   │   │   └── theme/           palette, window chrome, expressive tokens
@@ -471,7 +496,7 @@ tooling.
 | --- | --- |
 | **General** | Search engine (Google, DuckDuckGo, Startpage, Brave, Bing, Ecosia), restore tabs on launch, show full URL, site language |
 | **Appearance** | Theme (system / light / dark), dynamic colour, start-page style, greeting name, shortcuts and frequently-visited toggles, custom shortcuts |
-| **Privacy & security** | Block ads, block trackers, cosmetic filtering, block third-party cookies, HTTPS only, Do Not Track, safe browsing, JavaScript |
+| **Privacy & security** | Block ads, block trackers, cosmetic filtering, block third-party cookies, HTTPS only, Do Not Track, safe browsing, passwords (encrypted vault with import/export), JavaScript |
 | **Fingerprint** | Off / random / custom, device profile, seed, and per-surface toggles for canvas, audio, WebGL and screen |
 | **Data** | Save browsing data, clear on exit, clear history, clear bookmarks |
 
@@ -489,10 +514,20 @@ off — while staying compatible with ordinary sites.
   anti-detect browser and does not try to defeat every statistical heuristic.
 - **No sync, extensions, reader mode or PDF export.** The goal is a small browser that
   is fully understandable, not a Chromium feature clone.
+- **The vault has no autofill yet.** Copying from the list is the way in; filling login forms
+  automatically needs a page-side script and a per-origin match, which is the next step.
+- **The vault opens with the app.** It is encrypted against extraction from the device, not
+  against someone using the unlocked phone: there is no master passphrase or biometric gate.
+  The flip side of a keystore-held key is that a keystore reset — a factory reset, or restoring
+  the file onto a device that never had the key — makes an existing vault file unreadable, so
+  keep an encrypted export somewhere safe.
+- **Add to home screen depends on the launcher.** Pinned shortcuts are a platform facility a
+  few launchers omit; BrowSe reports that instead of failing silently. A pinned web app shares
+  the browser's cookies and history by design — it is the same session, not a second one.
 - **UI is verified by build and manual QA.** There are no instrumented tests yet.
 
-Planned next: filter-list refresh, find-in-page, and instrumented Compose tests for the
-tab model.
+Planned next: filter-list refresh, find-in-page, password autofill, and instrumented Compose
+tests for the tab model.
 
 ---
 

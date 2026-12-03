@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
                     if (!url.isNullOrBlank()) intent.data = Uri.parse(url)
                     startActivity(intent)
                 },
+                vault = app.vault,
             )
         }
     }

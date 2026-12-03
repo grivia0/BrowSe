@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
@@ -118,6 +119,8 @@ fun SettingsScreen(
     onClearBookmarks: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenBookmarks: () -> Unit,
+    /** Null in incognito, which has no vault. */
+    onOpenPasswords: (() -> Unit)? = null,
 ) {
     var dialog by remember { mutableStateOf<SettingsDialog?>(null) }
     var shortcutDraft by remember { mutableStateOf(Shortcut("", "")) }
@@ -297,6 +300,14 @@ fun SettingsScreen(
                     checked = settings.safeBrowsing,
                     onCheckedChange = { repo.update { s -> s.copy(safeBrowsing = it) } },
                 )
+                if (onOpenPasswords != null) {
+                    SettingRow(
+                        title = "Passwords",
+                        description = "Encrypted vault with import and export",
+                        icon = Icons.Filled.Lock,
+                        onClick = onOpenPasswords,
+                    )
+                }
                 SettingSwitch(
                     title = "Enable JavaScript",
                     checked = settings.javaScriptEnabled,

@@ -6,6 +6,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import dev.browse.browser.data.BrowserStore
 import dev.browse.browser.data.SettingsRepository
+import dev.browse.browser.data.vault.PasswordVault
 import dev.browse.browser.filter.FilterLists
 import dev.browse.browser.web.BrowserLocale
 
@@ -22,6 +23,15 @@ class BrowSeApp : Application() {
         private set
 
     lateinit var store: BrowserStore
+        private set
+
+    /**
+     * The password vault, or null in the `:incognito` process.
+     *
+     * Incognito must not read or write stored secrets: a vault instance there would share the
+     * same file with the main process and could overwrite it with stale data.
+     */
+    var vault: PasswordVault? = null
         private set
 
     /** True when this instance lives in the `:incognito` process. */
@@ -46,6 +56,7 @@ class BrowSeApp : Application() {
         // Before the first WebView: Chromium snapshots the default locale for Accept-Language.
         BrowserLocale.apply(BrowserLocale.resolve(settings.current.webLanguage))
         store = BrowserStore(this, persistent = !isIncognitoProcess)
+        if (!isIncognitoProcess) vault = PasswordVault(this)
         FilterLists.init(this)
     }
 }

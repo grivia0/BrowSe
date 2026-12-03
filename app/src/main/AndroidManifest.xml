@@ -52,5 +52,18 @@
             android:exported="false"
             android:process=":incognito"
             android:windowSoftInputMode="adjustResize" />
+
+        <!--
+            A page pinned to the home screen. It runs the browser's own WebView pipeline in a
+            task of its own, so a pinned site behaves like an installed app without leaving
+            BrowSe's filter engine and fingerprint profile behind. Exported because launchers
+            start it by explicit intent; the URL is validated before it reaches a WebView.
+        -->
+        <activity
+            android:name=".WebAppActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density|uiMode|locale|layoutDirection|fontScale"
+            android:exported="true"
+            android:taskAffinity=""
+            android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

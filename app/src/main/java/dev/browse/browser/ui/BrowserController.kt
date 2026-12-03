@@ -73,7 +73,16 @@ class BrowserController(
     val incognito: Boolean,
     private val launchIntent: (Intent) -> Unit,
     private val fileChooser: FileChooserHandler? = null,
+    /**
+     * Set by a pinned web app: the controller restores exactly one tab at this URL and never
+     * writes the tab or group lists, so opening a home-screen app cannot clobber the tabs the
+     * user left in the browser itself.
+     */
+    standaloneUrl: String? = null,
 ) : PageHost {
+
+    /** Non-null in a pinned web app: the single URL it renders, or null in the tabbed browser. */
+    private val startUrl: String? = standaloneUrl
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -110,7 +119,18 @@ class BrowserController(
     val downloads: StateFlow<List<DownloadEntry>> = store.downloads
 
     private val views = LinkedHashMap<String, WebView>()
-    private val desktopTabs = mutableSetOf<String>()
+
+    /**
+     * Tabs currently asking for the desktop site.
+     *
+     * This is a flow rather than a plain set because the menu row ("Request desktop site" /
+     * "Request mobile site") has to flip on the same frame as the toggle. A `mutableSetOf`
+     * mutates without notifying Compose, so the menu kept offering the action the user had
+     * already taken and there was no way back to the mobile site from that row.
+     */
+    private val _desktopTabs = MutableStateFlow<Set<String>>(emptySet())
+    val desktopTabs: StateFlow<Set<String>> = _desktopTabs.asStateFlow()
+
     private val retired = mutableListOf<WebView>()
     private var appliedSignature: String = settingsRepo.current.fingerprintSignature()
     private var appliedLanguage: String = settingsRepo.current.webLanguage
@@ -172,6 +192,12 @@ class BrowserController(
     // --------------------------------------------------------------- lifecycle
 
     private fun restore() {
+        if (startUrl != null) {
+            // A pinned web app owns exactly one tab and starts on the URL it was pinned with.
+            _ui.value = BrowserUi()
+            newTab(url = startUrl)
+            return
+        }
         val groups = if (incognito) emptyList() else store.loadGroups()
         val saved = if (!incognito && settingsRepo.current.restoreTabs) store.loadTabs() else emptyList()
         if (saved.isEmpty()) {
@@ -235,7 +261,7 @@ class BrowserController(
 
     fun closeTab(tabId: String) {
         val closing = views.remove(tabId)
-        desktopTabs.remove(tabId)
+        _desktopTabs.value = _desktopTabs.value - tabId
 
         val remaining = _ui.value.tabs.filterNot { it.record.id == tabId }
         if (remaining.isEmpty()) {
@@ -273,13 +299,18 @@ class BrowserController(
 
     fun activeWebView(): WebView? = _ui.value.activeTabId?.let { views[it] }
 
-    fun isDesktopMode(): Boolean = _ui.value.activeTabId?.let { it in desktopTabs } == true
+    fun isDesktopMode(): Boolean =
+        _ui.value.activeTabId?.let { it in _desktopTabs.value } == true
 
     fun toggleDesktopMode() {
         val tabId = _ui.value.activeTabId ?: return
         val view = views[tabId] ?: return
-        val enabled = tabId !in desktopTabs
-        if (enabled) desktopTabs += tabId else desktopTabs -= tabId
+        val enabled = tabId !in _desktopTabs.value
+        _desktopTabs.value = if (enabled) {
+            _desktopTabs.value + tabId
+        } else {
+            _desktopTabs.value - tabId
+        }
         BrowseWebView.applyUserAgent(context, view, settingsRepo.current, enabled)
         view.reload()
     }
@@ -390,7 +421,7 @@ class BrowserController(
         val view = BrowseWebView.create(
             context = context,
             settings = settingsRepo.current,
-            desktopMode = tabId in desktopTabs,
+            desktopMode = tabId in _desktopTabs.value,
             client = BrowseClient(tabId, this),
             chromeClient = chromeClient,
             downloadListener = { url, userAgent, contentDisposition, mimeType, contentLength ->
@@ -407,6 +438,11 @@ class BrowserController(
 
     /** Creates a tab and its WebView for `window.open` / `target=_blank`. */
     private fun openPopup(): WebView {
+        // A pinned web app has no tab strip, so a `window.open` target reuses its one window
+        // instead of creating a tab the user would have no way to reach.
+        if (startUrl != null) {
+            views[_ui.value.activeTabId]?.let { return it }
+        }
         val record = TabRecord(id = UUID.randomUUID().toString(), url = null)
         _ui.value = _ui.value.copy(
             tabs = _ui.value.tabs + TabUi(record, PageState()),
@@ -678,13 +714,13 @@ class BrowserController(
     }
 
     private fun persistTabs() {
-        if (incognito) return
+        if (incognito || startUrl != null) return
         if (!settingsRepo.current.saveBrowsingData) return
         store.saveTabs(_ui.value.tabs.map { it.record })
     }
 
     private fun persistGroups() {
-        if (incognito) return
+        if (incognito || startUrl != null) return
         store.saveGroups(_ui.value.groups)
     }
 }
