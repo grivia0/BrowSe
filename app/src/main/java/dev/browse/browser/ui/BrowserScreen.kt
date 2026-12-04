@@ -145,7 +145,6 @@ fun BrowserScreen(
     val history by controller.history.collectAsState()
     val downloads by controller.downloads.collectAsState()
     val linkTarget by controller.linkTarget.collectAsState()
-    val desktopTabs by controller.desktopTabs.collectAsState()
 
     var panel by remember { mutableStateOf<Panel?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -194,7 +193,7 @@ fun BrowserScreen(
                         onGo = controller::loadInput,
                         onReload = controller::reload,
                         onStop = controller::stopLoading,
-                        isDesktop = active?.let { tab -> tab.record.id in desktopTabs } == true,
+                        isDesktop = active?.record?.desktop == true,
                         canIncognito = onNewIncognito != null,
                         onMenuAction = { action ->
                             menuOpen = false

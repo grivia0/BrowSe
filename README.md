@@ -31,7 +31,7 @@ platform WebView does the rendering, and everything the user actually touches �
 chrome, the tab model, the menus, the privacy layer — is app code you can read in a
 sitting.
 
-- **No engine fork, no bundled Chromium.** 43 Kotlin files, about 9,300 lines, one Gradle
+- **No engine fork, no bundled Chromium.** 43 Kotlin files, about 9,400 lines, one Gradle
   module, and no runtime dependencies beyond AndroidX.
 - **Chromium-grade privacy plumbing, hand-built.** Filter lists are parsed into a
   token-indexed matcher, cosmetic rules become injected CSS, and the identity WebView
@@ -458,6 +458,7 @@ Pure-JVM JUnit 4 tests — no Robolectric, no device required:
 | `DocumentUrlTrackerTest` | Which document a subresource is attributed to |
 | `FingerprintProfileTest` | Seed determinism and UA / client-hint consistency |
 | `VaultCodecTest` | Export envelope round-trip, wrong passphrase rejected, Chrome/Bitwarden/Firefox JSON and CSV parsing, merge by site+username |
+| `TabCodecTest` | Persisted tab schema: the desktop-site flag survives a round trip, a record written before it existed reads as mobile, an unreadable row costs one tab instead of the list |
 
 ---
 
@@ -524,6 +525,9 @@ off — while staying compatible with ordinary sites.
 - **Add to home screen depends on the launcher.** Pinned shortcuts are a platform facility a
   few launchers omit; BrowSe reports that instead of failing silently. A pinned web app shares
   the browser's cookies and history by design — it is the same session, not a second one.
+- **The desktop-site choice is remembered per tab, not per site.** A tab comes back in the mode
+  it was left in, but a new tab on the same host starts on the mobile site; per-host memory is
+  on the list.
 - **UI is verified by build and manual QA.** There are no instrumented tests yet.
 
 Planned next: filter-list refresh, find-in-page, password autofill, and instrumented Compose

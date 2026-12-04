@@ -13,6 +13,16 @@ data class TabRecord(
     val lastActiveAt: Long = createdAt,
     /** Absolute path of a saved WebP screenshot, or null before the first capture. */
     val previewPath: String? = null,
+    /**
+     * True when this tab asked for the desktop site.
+     *
+     * Persisted with the tab, not just held in memory: a desktop-only site renegotiates its
+     * layout on every launch otherwise, so the tab came back mobile and the next request for
+     * the desktop site started from a mobile URL — a site that remembers the switch itself
+     * (YouTube does) then painted desktop first and corrected to mobile once the page's own
+     * script ran, which is exactly the flash this flag removes.
+     */
+    val desktop: Boolean = false,
 )
 
 /** A user-created tab group. `colorIndex` indexes [TabGroupColors]. */

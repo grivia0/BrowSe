@@ -11,6 +11,7 @@ import android.os.Message
 import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebSettings
 import android.webkit.WebView
 import dev.browse.browser.data.AppSettings
 import dev.browse.browser.data.BookmarkEntry
@@ -121,15 +122,16 @@ class BrowserController(
     private val views = LinkedHashMap<String, WebView>()
 
     /**
-     * Tabs currently asking for the desktop site.
+     * Tabs whose next page load must not be answered from the WebView cache.
      *
-     * This is a flow rather than a plain set because the menu row ("Request desktop site" /
-     * "Request mobile site") has to flip on the same frame as the toggle. A `mutableSetOf`
-     * mutates without notifying Compose, so the menu kept offering the action the user had
-     * already taken and there was no way back to the mobile site from that row.
+     * The HTTP cache is keyed by URL, not by user agent, and sites almost never send `Vary:
+     * User-Agent` for a document — so the *other* mode's response counts as a cache hit. That
+     * is how a tab painted the desktop layout for a moment after being switched back to the
+     * mobile site: the mobile request was satisfied with the desktop document cached seconds
+     * earlier. The flag is cleared when the page commits, finishes or fails, so only the
+     * mode-switch navigation itself skips the disk cache.
      */
-    private val _desktopTabs = MutableStateFlow<Set<String>>(emptySet())
-    val desktopTabs: StateFlow<Set<String>> = _desktopTabs.asStateFlow()
+    private val freshResponseTabs = mutableSetOf<String>()
 
     private val retired = mutableListOf<WebView>()
     private var appliedSignature: String = settingsRepo.current.fingerprintSignature()
@@ -261,7 +263,7 @@ class BrowserController(
 
     fun closeTab(tabId: String) {
         val closing = views.remove(tabId)
-        _desktopTabs.value = _desktopTabs.value - tabId
+        freshResponseTabs -= tabId
 
         val remaining = _ui.value.tabs.filterNot { it.record.id == tabId }
         if (remaining.isEmpty()) {
@@ -299,19 +301,27 @@ class BrowserController(
 
     fun activeWebView(): WebView? = _ui.value.activeTabId?.let { views[it] }
 
-    fun isDesktopMode(): Boolean =
-        _ui.value.activeTabId?.let { it in _desktopTabs.value } == true
+    fun isDesktopMode(): Boolean = _ui.value.activeTab?.record?.desktop == true
 
+    /**
+     * Flips the active tab between the mobile and the desktop site.
+     *
+     * The flag lives in [TabRecord], which the UI already observes, so the menu row ("Request
+     * desktop site" / "Request mobile site") flips on the same frame — and because the record is
+     * persisted, a tab that was left in desktop mode comes back in desktop mode instead of
+     * starting every launch as mobile and letting the site renegotiate its layout.
+     */
     fun toggleDesktopMode() {
         val tabId = _ui.value.activeTabId ?: return
         val view = views[tabId] ?: return
-        val enabled = tabId !in _desktopTabs.value
-        _desktopTabs.value = if (enabled) {
-            _desktopTabs.value + tabId
-        } else {
-            _desktopTabs.value - tabId
-        }
+        val enabled = !isDesktopMode()
+        updateTab(tabId) { it.copy(record = it.record.copy(desktop = enabled)) }
+        persistTabs()
         BrowseWebView.applyUserAgent(context, view, settingsRepo.current, enabled)
+        // Ask the network for the switched mode's document instead of accepting the one cached
+        // under the other mode; see [freshResponseTabs].
+        freshResponseTabs += tabId
+        view.settings.cacheMode = WebSettings.LOAD_NO_CACHE
         view.reload()
     }
 
@@ -418,10 +428,19 @@ class BrowserController(
     }
 
     private fun createView(tabId: String): WebView {
+        val record = _ui.value.tabs.firstOrNull { it.record.id == tabId }?.record
+        // A restored tab re-asks the network for its document instead of taking whatever is
+        // cached under that URL. The cache is keyed by URL, not by user agent, so a tab that was
+        // switched to the desktop site and back can hold the *desktop* document for a URL it now
+        // wants as mobile — which is what replayed the desktop layout for a moment on the first
+        // launch after a mode switch. Subresources still come from the cache; this is one
+        // document per tab the user actually opens.
+        val target = record?.url?.takeIf { it.isNotBlank() }
+        val freshStart = target != null
         val view = BrowseWebView.create(
             context = context,
             settings = settingsRepo.current,
-            desktopMode = tabId in _desktopTabs.value,
+            desktopMode = record?.desktop == true,
             client = BrowseClient(tabId, this),
             chromeClient = chromeClient,
             downloadListener = { url, userAgent, contentDisposition, mimeType, contentLength ->
@@ -431,8 +450,11 @@ class BrowserController(
             onPageTouch = { _pageTouch.tryEmit(Unit) },
         )
         views[tabId] = view
-        val record = _ui.value.tabs.firstOrNull { it.record.id == tabId }?.record
-        record?.url?.takeIf { it.isNotBlank() }?.let { view.loadUrl(it) }
+        if (freshStart) {
+            freshResponseTabs += tabId
+            view.settings.cacheMode = WebSettings.LOAD_NO_CACHE
+        }
+        target?.let { view.loadUrl(it) }
         return view
     }
 
@@ -471,6 +493,7 @@ class BrowserController(
         updateTab(tabId) {
             it.copy(page = it.page.copy(url = url, loading = true, error = null))
         }
+        endFreshResponse(tabId)
     }
 
     override fun onPageFinished(tabId: String, view: WebView, url: String) {
@@ -492,6 +515,7 @@ class BrowserController(
         if (!incognito && settingsRepo.current.saveBrowsingData && url.startsWith("http")) {
             store.addHistory(url, title.ifBlank { url })
         }
+        endFreshResponse(tabId)
         persistTabs()
     }
 
@@ -512,6 +536,7 @@ class BrowserController(
         updateTab(tabId) {
             it.copy(page = it.page.copy(loading = false, error = error))
         }
+        endFreshResponse(tabId)
     }
 
     override fun onRenderProcessGone(tabId: String) {
@@ -711,6 +736,17 @@ class BrowserController(
         _ui.value = _ui.value.copy(
             tabs = _ui.value.tabs.map { if (it.record.id == tabId) transform(it) else it },
         )
+    }
+
+    /**
+     * Ends the cache bypass installed for a mode switch, so the rest of that tab's browsing —
+     * subresources, back and forward, every later page — is served from the disk cache again.
+     * The commit, finish and error callbacks all call it; whichever arrives first wins.
+     */
+    private fun endFreshResponse(tabId: String) {
+        if (freshResponseTabs.remove(tabId)) {
+            views[tabId]?.settings?.cacheMode = WebSettings.LOAD_DEFAULT
+        }
     }
 
     private fun persistTabs() {

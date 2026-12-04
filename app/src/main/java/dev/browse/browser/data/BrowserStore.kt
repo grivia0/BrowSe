@@ -30,40 +30,12 @@ class BrowserStore(context: Context, private val persistent: Boolean = true) {
 
     // ------------------------------------------------------------------- tabs
 
-    fun loadTabs(): List<TabRecord> = runCatching {
-        val array = JSONArray(prefs.getString(KEY_TABS, "[]") ?: "[]")
-        (0 until array.length()).mapNotNull { i ->
-            val o = array.optJSONObject(i) ?: return@mapNotNull null
-            val url = o.optString("url").takeIf { it.isNotBlank() && it != "null" }
-            TabRecord(
-                id = o.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null,
-                url = url,
-                title = o.optString("title"),
-                groupId = o.optString("groupId").takeIf { it.isNotBlank() && it != "null" },
-                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                lastActiveAt = o.optLong("lastActiveAt", o.optLong("createdAt")),
-                previewPath = o.optString("previewPath").takeIf { it.isNotBlank() && it != "null" },
-            )
-        }
-    }.getOrDefault(emptyList())
+    fun loadTabs(): List<TabRecord> =
+        TabCodec.decode(prefs.getString(KEY_TABS, "[]") ?: "[]")
 
     fun saveTabs(tabs: List<TabRecord>) {
         if (!persistent) return
-        val array = JSONArray()
-        tabs.forEach { tab ->
-            array.put(
-                JSONObject().apply {
-                    put("id", tab.id)
-                    put("url", tab.url ?: JSONObject.NULL)
-                    put("title", tab.title)
-                    put("groupId", tab.groupId ?: JSONObject.NULL)
-                    put("createdAt", tab.createdAt)
-                    put("lastActiveAt", tab.lastActiveAt)
-                    put("previewPath", tab.previewPath ?: JSONObject.NULL)
-                }
-            )
-        }
-        prefs.edit().putString(KEY_TABS, array.toString()).apply()
+        prefs.edit().putString(KEY_TABS, TabCodec.encode(tabs)).apply()
     }
 
     // ----------------------------------------------------------------- groups
@@ -316,4 +288,55 @@ class BrowserStore(context: Context, private val persistent: Boolean = true) {
         const val MAX_HISTORY = 1500
         const val MAX_DOWNLOADS = 200
     }
+}
+
+/**
+ * JSON mapping for the tab list.
+ *
+ * Split out of [BrowserStore] so it can be tested without a `Context`: the persisted schema is
+ * the one place a tab field can disappear silently across a relaunch — the desktop-site flag
+ * did — and a round-trip test is the only thing that catches it.
+ */
+internal object TabCodec {
+
+    fun encode(tabs: List<TabRecord>): String {
+        val array = JSONArray()
+        tabs.forEach { tab ->
+            array.put(
+                JSONObject().apply {
+                    put("id", tab.id)
+                    put("url", tab.url ?: JSONObject.NULL)
+                    put("title", tab.title)
+                    put("groupId", tab.groupId ?: JSONObject.NULL)
+                    put("createdAt", tab.createdAt)
+                    put("lastActiveAt", tab.lastActiveAt)
+                    put("previewPath", tab.previewPath ?: JSONObject.NULL)
+                    put("desktop", tab.desktop)
+                }
+            )
+        }
+        return array.toString()
+    }
+
+    /**
+     * Reads defensively: one malformed row costs that tab and never the rest of the list, and a
+     * record written before `desktop` existed reads as "mobile site" instead of failing.
+     */
+    fun decode(json: String): List<TabRecord> = runCatching {
+        val array = JSONArray(json)
+        (0 until array.length()).mapNotNull { i ->
+            val o = array.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            TabRecord(
+                id = id,
+                url = o.optString("url").takeIf { it.isNotBlank() && it != "null" },
+                title = o.optString("title"),
+                groupId = o.optString("groupId").takeIf { it.isNotBlank() && it != "null" },
+                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                lastActiveAt = o.optLong("lastActiveAt", o.optLong("createdAt")),
+                previewPath = o.optString("previewPath").takeIf { it.isNotBlank() && it != "null" },
+                desktop = o.optBoolean("desktop", false),
+            )
+        }
+    }.getOrDefault(emptyList())
 }
