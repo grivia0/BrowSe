@@ -30,6 +30,9 @@ interface PageHost {
 
     /** The user held a link in [tabId]; surface the link action sheet. */
     fun onLinkLongPressed(tabId: String, url: String, text: String)
+
+    /** The user held an image in [tabId]; surface the image action sheet. */
+    fun onImageLongPressed(tabId: String, src: String, link: String?, alt: String)
 }
 
 /**

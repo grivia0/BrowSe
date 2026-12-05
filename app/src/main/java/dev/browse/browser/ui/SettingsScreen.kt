@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,6 +53,8 @@ import dev.browse.browser.data.SearchEngines
 import dev.browse.browser.data.SettingsRepository
 import dev.browse.browser.data.Shortcut
 import dev.browse.browser.data.ThemeMode
+import dev.browse.browser.filter.FilterRefresh
+import dev.browse.browser.filter.FilterSources
 import dev.browse.browser.filter.FilterStatus
 import dev.browse.browser.ui.theme.Emphasized
 import dev.browse.browser.web.BrowserLocale
@@ -64,6 +68,7 @@ private enum class SettingsDialog {
     GREETING,
     DEVICE,
     SHORTCUT,
+    FILTERS,
     RESET,
 }
 
@@ -119,6 +124,10 @@ fun SettingsScreen(
     onClearBookmarks: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenBookmarks: () -> Unit,
+    /** Progress and outcome of the last filter-list refresh. */
+    filterRefresh: FilterRefresh = FilterRefresh(),
+    onRefreshFilters: () -> Unit = {},
+    onRestoreFilters: () -> Unit = {},
     /** Null in incognito, which has no vault. */
     onOpenPasswords: (() -> Unit)? = null,
 ) {
@@ -307,6 +316,14 @@ fun SettingsScreen(
                         icon = Icons.Filled.Lock,
                         onClick = onOpenPasswords,
                     )
+                    SettingSwitch(
+                        title = "Fill saved passwords",
+                        description = "Offer a saved login when a site asks for one. " +
+                            "Matching is done on this device and only the site the login " +
+                            "was saved for is ever offered.",
+                        checked = settings.autofillPasswords,
+                        onCheckedChange = { repo.update { s -> s.copy(autofillPasswords = it) } },
+                    )
                 }
                 SettingSwitch(
                     title = "Enable JavaScript",
@@ -323,8 +340,13 @@ fun SettingsScreen(
                                 "in ${filterStatus.elapsedMs} ms"
                         else -> "Loading…"
                     },
-                    value = if (blockedCount > 0) "$blockedCount blocked" else null,
+                    value = when {
+                        blockedCount > 0 -> "$blockedCount blocked"
+                        filterStatus.downloadedLists > 0 -> "Downloaded"
+                        else -> null
+                    },
                     icon = Icons.Filled.Shield,
+                    onClick = { dialog = SettingsDialog.FILTERS },
                 )
             }
 
@@ -535,6 +557,14 @@ fun SettingsScreen(
             },
         )
 
+        SettingsDialog.FILTERS -> FilterListsDialog(
+            status = filterStatus,
+            refresh = filterRefresh,
+            onRefresh = onRefreshFilters,
+            onRestore = onRestoreFilters,
+            onDismiss = { dialog = null },
+        )
+
         SettingsDialog.RESET -> AlertDialog(
             onDismissRequest = { dialog = null },
             title = { Text("Reset all settings?", style = Emphasized.headlineSmall) },
@@ -609,6 +639,96 @@ private fun ShortcutDialog(initial: Shortcut, onDismiss: () -> Unit, onSave: (Sh
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/**
+ * The filter-list dialog: what is loaded, where it came from, and the two refresh actions.
+ *
+ * Refreshing is the one place BrowSe makes an outbound request of its own, so the dialog says
+ * what it fetches and from where. "Use bundled lists" is the way back: it deletes the downloads
+ * and rebuilds from the copies in the APK, which is also the escape hatch if a refresh lands bad
+ * rules.
+ */
+@Composable
+private fun FilterListsDialog(
+    status: FilterStatus,
+    refresh: FilterRefresh,
+    onRefresh: () -> Unit,
+    onRestore: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Filter lists", style = Emphasized.headlineSmall) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(filterSummary(status), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    filterSourceLabel(status),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (refresh.running) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("Downloading and rebuilding…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (!refresh.running && refresh.finishedAt > 0L) {
+                    val message = refresh.error ?: "Updated ${refresh.updated} of " +
+                        "${FilterSources.all.size} lists."
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (refresh.error != null) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+                Text(
+                    "Refresh fetches the lists' current text from easylist.to and the uBlock " +
+                        "Origin project. Nothing about your browsing is sent, and blocked " +
+                        "requests are still decided on this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onRefresh, enabled = !refresh.running) { Text("Refresh now") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(
+                    onClick = onRestore,
+                    enabled = !refresh.running && status.downloadedLists > 0,
+                ) { Text("Use bundled") }
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
+        },
+    )
+}
+
+@Composable
+private fun filterSummary(status: FilterStatus): String = when {
+    status.failed -> "Could not load. Requests are allowed."
+    status.ready -> "${formatCount(status.networkRules)} network rules and " +
+        "${formatCount(status.cosmeticSelectors)} element selectors, compiled in " +
+        "${status.elapsedMs} ms."
+    else -> "Loading…"
+}
+
+@Composable
+private fun filterSourceLabel(status: FilterStatus): String {
+    val updated = status.lastUpdated
+        ?: return "Using the lists that shipped with this version."
+    return "Updated ${dayLabel(updated)} at ${timeLabel(updated)} · " +
+        "${status.downloadedLists} of ${FilterSources.all.size} lists downloaded"
 }
 
 private fun formatCount(value: Int): String = "%,d".format(value)

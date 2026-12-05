@@ -30,10 +30,14 @@ android {
         applicationId = "dev.browse.browser"
         minSdk = 28
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 4
+        versionName = "1.2.0"
 
         vectorDrawables.useSupportLibrary = true
+
+        // Instrumented tests (app/src/androidTest) run on a device or emulator:
+        //   ./gradlew :app:connectedDebugAndroidTest
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildFeatures {
@@ -133,6 +137,15 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+
+    // Instrumented UI and model tests. The Compose test artifacts come from the same BOM as the
+    // app, so the test runtime never disagrees with the app's Compose version.
+    androidTestImplementation(platform("androidx.compose:compose-bom:2025.12.01"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test:core:1.7.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
 // A release artefact signed with the debug key is only useful locally, so say so instead of

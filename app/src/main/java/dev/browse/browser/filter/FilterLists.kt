@@ -1,6 +1,7 @@
 package dev.browse.browser.filter
 
 import android.content.Context
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -12,6 +13,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
 /** Progress of the one-time filter-list load, for the settings screen. */
 data class FilterStatus(
@@ -20,7 +24,26 @@ data class FilterStatus(
     val networkRules: Int = 0,
     val cosmeticSelectors: Int = 0,
     val elapsedMs: Long = 0,
+    /** When the lists were last downloaded, or null when the app is on the bundled copies. */
+    val lastUpdated: Long? = null,
+    /** How many of the four lists are being served from the cache rather than the APK. */
+    val downloadedLists: Int = 0,
 )
+
+/**
+ * Outcome of the last refresh attempt, for the settings dialog.
+ *
+ * `running` is the only field that matters while a download is in flight; the rest describe the
+ * completed attempt, so the dialog can say "updated 4 lists" or "no list could be downloaded"
+ * instead of leaving the user to guess whether the button did anything.
+ */
+data class FilterRefresh(
+    val running: Boolean = false,
+    val finishedAt: Long = 0,
+    val updated: Int = 0,
+    val error: String? = null,
+)
+
 
 /**
  * Owns the bundled filter lists and the compiled [FilterEngine]s.
@@ -55,12 +78,22 @@ object FilterLists {
     /** Requests blocked in this process, for the toolbar badge. */
     val blockedCount: StateFlow<Int> = _blockedCount.asStateFlow()
 
+    private val _refresh = MutableStateFlow(FilterRefresh())
+
+    /** Progress and outcome of the last refresh, for the settings dialog. */
+    val refresh: StateFlow<FilterRefresh> = _refresh.asStateFlow()
+
+    /** Downloaded copies of the lists; null until [init] has run. */
+    @Volatile
+    private var store: FilterListStore? = null
+
     /** Starts the background load; safe to call from every entry point. */
     fun init(context: Context) {
         val application = context.applicationContext
         synchronized(lock) {
             if (started) return
             started = true
+            store = FilterListStore(File(application.filesDir, FILTER_DIR))
             loadJob = scope.launch { load(application) }
         }
     }
@@ -118,44 +151,204 @@ object FilterLists {
         _blockedCount.value = 0
     }
 
-    private suspend fun load(context: Context) {
-        val startedAt = System.currentTimeMillis()
-        val result = runCatching {
-            withContext(Dispatchers.IO) {
-                val parsed = listOf(ADS_LISTS, TRACKER_LISTS)
-                    .map { names -> async { names.map { parseAsset(context, it) } } }
-                    .awaitAll()
+    // ---------------------------------------------------------------- refresh
 
-                Engines(
-                    ads = FilterEngine.build(parsed[0]),
-                    trackers = FilterEngine.build(parsed[1]),
+    /**
+     * Downloads the current upstream copy of every list and rebuilds the engines.
+     *
+     * A refresh only ever replaces files it fully downloaded: each list is validated, written to
+     * a temp file and renamed, so a flaky connection costs nothing — the previous copy (or the
+     * bundled asset) stays in place. The engine is rebuilt only once at least one list landed,
+     * and if that rebuild fails the old engine keeps filtering.
+     */
+    fun requestRefresh(context: Context) {
+        val application = context.applicationContext
+        synchronized(lock) {
+            if (_refresh.value.running) return
+            _refresh.value = FilterRefresh(running = true)
+        }
+        scope.launch {
+            runCatching { refresh(application) }.onFailure { error ->
+                Log.w(TAG, "The filter refresh stopped unexpectedly", error)
+                _refresh.value = FilterRefresh(
+                    finishedAt = System.currentTimeMillis(),
+                    error = "The refresh stopped unexpectedly. The previous rules are still active.",
                 )
             }
         }
+    }
 
-        val built = result.getOrNull()
+    /** Deletes the downloaded lists and rebuilds from the copies bundled in the APK. */
+    fun restoreBundled(context: Context) {
+        val application = context.applicationContext
+        synchronized(lock) {
+            if (_refresh.value.running) return
+            _refresh.value = FilterRefresh(running = true)
+        }
+        scope.launch {
+            runCatching {
+                init(application)
+                loadJob?.join()
+                val target = store
+                withContext(Dispatchers.IO) { target?.clear() }
+                load(application)
+            }.onFailure { error ->
+                Log.w(TAG, "Could not restore the bundled lists", error)
+            }
+            // Whatever happened, the dialog gets a finished state instead of a spinner forever.
+            _refresh.value = FilterRefresh(finishedAt = System.currentTimeMillis())
+        }
+    }
+
+    private suspend fun refresh(context: Context) {
+        init(context)
+        loadJob?.join()
+        val target = store ?: run {
+            _refresh.value = FilterRefresh(
+                finishedAt = System.currentTimeMillis(),
+                error = "Filter storage is unavailable",
+            )
+            return
+        }
+        val startedAt = System.currentTimeMillis()
+        val saved = withContext(Dispatchers.IO) {
+            FilterSources.all.map { source -> async { download(source, target) } }.awaitAll()
+        }
+        val updated = saved.count { it }
+        if (updated == 0) {
+            _refresh.value = FilterRefresh(
+                finishedAt = System.currentTimeMillis(),
+                error = "No list could be downloaded. Check the connection and try again.",
+            )
+            return
+        }
+        val rebuilt = build(context, target)
+        if (rebuilt == null) {
+            _refresh.value = FilterRefresh(
+                finishedAt = System.currentTimeMillis(),
+                updated = updated,
+                error = "The downloaded lists could not be read; the previous rules stay active.",
+            )
+            return
+        }
+        engines = rebuilt
+        publish(rebuilt, startedAt, target)
+        _refresh.value = FilterRefresh(finishedAt = System.currentTimeMillis(), updated = updated)
+    }
+
+    /**
+     * Fetches one list into [target]. Blocking: called from [Dispatchers.IO].
+     *
+     * The body is capped, so a redirect to something enormous cannot fill the disk before the
+     * store's own validation gets a look at it.
+     */
+    private fun download(source: FilterSource, target: FilterListStore): Boolean {
+        val connection = runCatching { URL(source.url).openConnection() as HttpURLConnection }
+            .getOrNull() ?: return false
+        return try {
+            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
+            connection.instanceFollowRedirects = true
+            connection.setRequestProperty("User-Agent", REQUEST_USER_AGENT)
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                false
+            } else {
+                target.save(source) { output ->
+                    connection.inputStream.use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > MAX_LIST_BYTES) error("The list is larger than the cap")
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not refresh ${source.name}", error)
+            false
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private suspend fun load(context: Context) {
+        val startedAt = System.currentTimeMillis()
+        val target = store
+        if (target == null) {
+            _status.value = FilterStatus(failed = true)
+            return
+        }
+        val built = build(context, target)
         if (built == null) {
             _status.value = FilterStatus(failed = true)
             return
         }
         engines = built
+        publish(built, startedAt, target)
+    }
+
+    private fun publish(built: Engines, startedAt: Long, target: FilterListStore) {
         _status.value = FilterStatus(
             ready = true,
             networkRules = built.ads.networkRuleCount + built.trackers.networkRuleCount,
             cosmeticSelectors = built.ads.cosmeticSelectorCount + built.trackers.cosmeticSelectorCount,
             elapsedMs = System.currentTimeMillis() - startedAt,
+            lastUpdated = target.lastUpdated(),
+            downloadedLists = FilterSources.all.count { target.cached(it) != null },
         )
     }
 
-    private fun parseAsset(context: Context, name: String): ParsedFilters {
-        val parser = FilterParser()
+    private suspend fun build(context: Context, target: FilterListStore): Engines? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val parsed = listOf(FilterSources.ads, FilterSources.trackers)
+                    .map { sources -> async { sources.map { parse(context, it, target) } } }
+                    .awaitAll()
+                Engines(
+                    ads = FilterEngine.build(parsed[0]),
+                    trackers = FilterEngine.build(parsed[1]),
+                )
+            }.getOrNull()
+        }
+
+    /**
+     * Parses one list: the downloaded copy when it is usable and yields rules, otherwise the
+     * bundled asset.
+     *
+     * The fallback is per list, not global: a damaged EasyPrivacy download must not disable the
+     * ad rules that came out of the same refresh fine.
+     */
+    private fun parse(
+        context: Context,
+        source: FilterSource,
+        target: FilterListStore,
+    ): ParsedFilters {
+        val cached = target.cached(source)
+        if (cached != null) {
+            // A fresh parser per attempt: `parseAll` accumulates into the instance it is called
+            // on, so reusing one would append the bundled rules to a half-read downloaded list.
+            val fromCache = runCatching {
+                val parser = FilterParser()
+                cached.bufferedReader().useLines { parser.parseAll(it) }
+            }.getOrNull()
+            if (fromCache != null && fromCache.network.isNotEmpty()) return fromCache
+        }
         return runCatching {
-            context.assets.open(name).bufferedReader().useLines { lines -> parser.parseAll(lines) }
+            val parser = FilterParser()
+            context.assets.open(source.assetPath).bufferedReader().useLines { parser.parseAll(it) }
         }.getOrElse { ParsedFilters(emptyList(), emptyList(), 0) }
     }
 
     private class Engines(val ads: FilterEngine, val trackers: FilterEngine)
 
-    private val ADS_LISTS = arrayOf("filters/easylist.txt", "filters/ublock-filters.txt")
-    private val TRACKER_LISTS = arrayOf("filters/easyprivacy.txt", "filters/ublock-badware.txt")
+    private const val TAG = "FilterLists"
+    private const val FILTER_DIR = "filters"
+    private const val CONNECT_TIMEOUT_MS = 20_000
+    private const val READ_TIMEOUT_MS = 30_000
+    private const val MAX_LIST_BYTES = 8L * 1024 * 1024
+    private const val REQUEST_USER_AGENT = "BrowSe (filter-list refresh)"
 }

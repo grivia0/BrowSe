@@ -65,5 +65,19 @@
             android:exported="true"
             android:taskAffinity=""
             android:windowSoftInputMode="adjustResize" />
+        <!--
+            Images shared from the long-press sheet are handed over as content:// URIs. The
+            provider exposes the app cache only (see res/xml/file_paths.xml), so nothing the
+            user browsed becomes readable by another app unless they asked for that one file.
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

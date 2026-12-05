@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
                     callback.onReceiveValue(null)
                 }
             },
+            vault = app.vault,
         )
         openIntentUrl(intent)
 

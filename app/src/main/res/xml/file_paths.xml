@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The only directory the app's FileProvider exposes: the image staging cache used by
+    "Share image" and "Copy image". A cache path keeps it out of backups and lets the system
+    reclaim it; app-private files and downloads are never reachable through this provider.
+-->
+<paths>
+    <cache-path name="shared_images" path="shared-images/" />
+</paths>

@@ -9,7 +9,7 @@
 [![Compose BOM](https://img.shields.io/badge/Compose%20BOM-2025.12.01-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
 [![Material 3](https://img.shields.io/badge/Material%203-Expressive-16637A?style=flat-square)](https://m3.material.io)
 [![Gradle](https://img.shields.io/badge/Gradle%208.13%20%C2%B7%20AGP%208.13.2-02303A?style=flat-square&logo=gradle&logoColor=white)](https://developer.android.com/build)
-[![Unit tests](https://img.shields.io/badge/tests-JUnit%204%20%C2%B7%20JVM-25A162?style=flat-square&logo=junit5&logoColor=white)](#tests)
+[![Unit tests](https://img.shields.io/badge/tests-86%20JVM%20%C2%B7%2012%20instrumented-25A162?style=flat-square&logo=junit5&logoColor=white)](#tests)
 
 **A small, private, Material 3 Expressive browser for Android.**
 Kotlin and Jetpack Compose over the system WebView, with a uBlock-style filter
@@ -31,11 +31,11 @@ platform WebView does the rendering, and everything the user actually touches �
 chrome, the tab model, the menus, the privacy layer — is app code you can read in a
 sitting.
 
-- **No engine fork, no bundled Chromium.** 43 Kotlin files, about 9,400 lines, one Gradle
+- **No engine fork, no bundled Chromium.** 50 Kotlin files, about 11,000 lines, one Gradle
   module, and no runtime dependencies beyond AndroidX.
 - **Chromium-grade privacy plumbing, hand-built.** Filter lists are parsed into a
-  token-indexed matcher, cosmetic rules become injected CSS, and the identity WebView
-  presents to sites is configurable.
+  token-indexed matcher and can be refreshed in place, cosmetic rules become injected CSS,
+  and the identity WebView presents to sites is configurable.
 - **Material 3 Expressive, not "Material 3-ish".** Full-width bottom app bar, search-bar
   geometry for the address field, `surface container` tones instead of alpha stacks,
   spring motion throughout.
@@ -56,10 +56,12 @@ groups. The switcher shows a captured preview per tab and a FAB for the next one
 </td>
 <td width="50%" valign="top">
 
-<strong>Long-press link actions</strong>
+<strong>Long-press actions</strong>
 
-A long press on any link opens a sheet: open here, open in a new tab, open in
-incognito, copy, share. Non-HTTP(S) targets never reach the sheet.
+Hold a link: open here, open in a new tab, open in incognito, copy, share. Hold an image:
+open in a new tab, download, copy the picture, share it, copy its address, or reverse-search
+it — plus the link rows when the picture is wrapped in one. Non-HTTP(S) targets never reach
+either sheet.
 
 </td>
 </tr>
@@ -137,7 +139,28 @@ cookie rules still apply, which a site-installed PWA would not give you.
 
 AES-256-GCM under a key held by the Android Keystore, so pulling the file off the device
 yields nothing. Exports are encrypted with a passphrase you choose (PBKDF2 + AES-GCM);
-imports read Chrome, Bitwarden and Firefox JSON or CSV.
+imports read Chrome, Bitwarden and Firefox JSON or CSV. Autofill is opt-in, and a login is
+only offered on the host it was saved for.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+<strong>Find in page</strong>
+
+A search pill under the address bar with a live `3/12` counter, previous/next stepping and
+IME search. The query survives navigation and is re-applied to the new document; Back closes
+the bar before it navigates.
+
+</td>
+<td width="50%" valign="top">
+
+<strong>Filter lists that can be refreshed</strong>
+
+Settings → Filter lists downloads today's EasyList, EasyPrivacy and uBlock lists: each one is
+validated, swapped in atomically, and reverts to the bundled snapshot if the fetch or the
+rebuild fails. Refreshing is always your choice.
 
 </td>
 </tr>
@@ -152,10 +175,14 @@ imports read Chrome, Bitwarden and Firefox JSON or CSV.
 | **Browser** | Address/search container, reload-or-stop and overflow actions in the top bar; back, forward, start page, bookmark star and the tab counter in the bottom app bar. |
 | **Start page** | Time-aware greeting, search field, shortcut grid and most-visited sites on one of three gradients (`Aurora`, `Midnight`, `Plain`). |
 | **Tab switcher** | `ListItem` rows with live previews, group chips, per-tab options and a new-tab FAB. |
-| **Overflow menu** | New tab / incognito, library entries, desktop-or-mobile toggle, add to home screen, share, settings and close tab — grouped by dividers, destructive item in the `error` role. |
+| **Overflow menu** | New tab / incognito, library entries, find in page, desktop-or-mobile toggle, add to home screen, share, settings and close tab — grouped by dividers, destructive item in the `error` role. |
+| **Find bar** | A search pill under the address bar: live match counter, previous/next, IME search, Back to close. |
 | **Link sheet** | Modal sheet raised by a long press on a link, with the target's label as the title. |
+| **Image sheet** | Modal sheet raised by a long press on an image: open in a new tab, download, copy, share, copy address, Lens — and the link's own actions when the picture is a link. |
+| **Password fill bar** | Slides in above the bottom bar when a login form is found and the vault has a matching login; one tap fills, several open a picker. |
 | **Settings** | M3 preference lists: general, appearance, shortcuts, privacy & security, fingerprint, data. |
 | **Passwords** | Searchable vault list with reveal and copy per row, an add/edit dialog, and import/export in the app bar. |
+| **Filter lists** | Dialog with the compiled counts, where the rules came from, and refresh / restore-bundled actions. |
 | **Web app** | The page alone, with a slim bar for title, back, reload and the way back to the full browser. |
 | **History / Bookmarks / Downloads** | Grouped lists with per-row removal and a clear-all action in the app bar. |
 | **Error overlay** | Tonal hero card with the WebView error code, failing URL and retry / start-page actions. |
@@ -221,6 +248,7 @@ container, menus and the link sheet.
 | Settings toggles | The row is the control: `toggleable(role = Role.Switch)` with a display-only `Switch` |
 | Primary action | A FAB in the tab switcher, not a second app-bar icon |
 | Link actions | `ModalBottomSheet` |
+| Image actions | The same `ModalBottomSheet` as links — one container, two row sets |
 
 ---
 
@@ -236,20 +264,23 @@ flowchart TB
   subgraph UI["Compose UI"]
     A["BrowserScreen<br/>top bar · bottom bar · panels"]
     B["AddressBar · BrowserMenu<br/>TabSwitcher · Settings"]
-    C["LinkMenuSheet"]
+    C["LinkMenuSheet · ImageMenuSheet<br/>FindBar · FillPasswordBar"]
   end
   subgraph Ctrl["BrowserController"]
     D["tab model + WebView cache"]
-    E["pageTouch · linkTarget signals"]
+    E["pageTouch · linkTarget · imageTarget<br/>fillOffer · find signals"]
   end
   subgraph WebLayer["Web layer"]
     F["BrowseWebView<br/>one WebView per tab"]
     G["BrowseClient<br/>shouldInterceptRequest"]
-    H["LinkPressBridge<br/>+ long_press.js"]
+    H["LinkPressBridge<br/>long_press.js"]
+    H2["AutofillBridge<br/>autofill.js"]
+    M["ImageTransfer<br/>cache + FileProvider"]
   end
   subgraph Flt["Filter"]
     I["FilterLists<br/>two engines, background parse"]
     J["FilterEngine<br/>token bucket + cosmetic index"]
+    N["FilterListStore<br/>downloaded lists + meta"]
   end
   subgraph Store["Data"]
     K["BrowserStore<br/>SharedPreferences JSON"]
@@ -262,8 +293,11 @@ flowchart TB
   F --> G
   G --> I
   I --> J
+  I --> N
   H --> E
+  H2 --> E
   E --> C
+  D --> M
   D --> K
   D --> L
 ```
@@ -273,8 +307,8 @@ flowchart TB
 | `dev.browse.browser` | `MainActivity`, `IncognitoActivity`, `BrowSeApp` — process setup, WebView data directory, window chrome |
 | `dev.browse.browser.ui` | Screens, `BrowserController`, address normaliser, shared M3 building blocks |
 | `dev.browse.browser.ui.theme` | Palette, window/navigation-bar chrome, expressive tokens (`Emphasized`, `ElevationLevels`, `ExpressiveMotion`) |
-| `dev.browse.browser.web` | WebView factory, clients, document-start scripts, download handling, locale override |
-| `dev.browse.browser.filter` | Filter-list parser, URL matcher, cosmetic index |
+| `dev.browse.browser.web` | WebView factory, clients, document-start scripts, the link/autofill bridges, image transfer, download handling, locale override |
+| `dev.browse.browser.filter` | Filter-list parser, URL matcher, cosmetic index, downloaded-list store |
 | `dev.browse.browser.data` | Settings snapshot, JSON persistence, models, search engines |
 
 ### Threading rules
@@ -284,7 +318,8 @@ flowchart TB
 - **`Dispatchers.Default`** parses the filter lists once per process; until it finishes
   every request is allowed, so a slow device never shows a blank page because of its
   ad blocker.
-- **`Dispatchers.IO`** writes tab previews and reads downloaded files.
+- **`Dispatchers.IO`** writes tab previews, streams filter-list refreshes, and fetches the bytes
+  behind "Copy image" and "Share image".
 - **The JS bridge** hops back to the main thread with a `Handler` before touching state:
   `@JavascriptInterface` methods run on the engine's Java-bridge thread.
 
@@ -322,7 +357,8 @@ recomposition (theme change, tab switch) never leaves a stale listener behind.
 
 ## The privacy pipeline
 
-Two engines, both built from bundled lists, both consulted per subresource:
+Two engines, both built from the bundled lists — or from downloaded copies once you refresh them
+— and both consulted per subresource:
 
 | Engine | Lists |
 | --- | --- |
@@ -354,6 +390,25 @@ flowchart LR
   signals. They describe the user's choice truthfully instead of masking anything.
 - **HTTPS first:** typed hosts default to `https://`; `httpsOnly` upgrades rather than
   downgrades wherever the address normaliser is involved.
+- **Refreshed lists are validated before they are used.** A download has to be large enough and
+  has to start like a filter list, and it is renamed into place only after it is complete — a
+  captive portal's error page can never be parsed into "no rules". Each list falls back to the
+  bundled copy on its own, so one bad download costs one list.
+
+### Autofill, and why it is shaped that way
+
+The vault is the only place in the app where secrets travel outward, so the path is one-way and
+checked twice:
+
+| Step | Direction | What crosses |
+| --- | --- | --- |
+| Page reports a login form or a focused password box | page → app | one boolean, no values |
+| App looks up matching credentials | in-process | nothing; the origin rule is `LoginOrigin` |
+| You tap **Fill** | app → page | the single entry you picked, as a string literal |
+
+The origin is re-checked at the moment of filling, because a redirect between the offer and the
+tap could have moved the tab somewhere else. Filling is an evaluated script, not a
+`@JavascriptInterface` method, so a page cannot call it with arguments of its choosing.
 
 ---
 
@@ -459,6 +514,22 @@ Pure-JVM JUnit 4 tests — no Robolectric, no device required:
 | `FingerprintProfileTest` | Seed determinism and UA / client-hint consistency |
 | `VaultCodecTest` | Export envelope round-trip, wrong passphrase rejected, Chrome/Bitwarden/Firefox JSON and CSV parsing, merge by site+username |
 | `TabCodecTest` | Persisted tab schema: the desktop-site flag survives a round trip, a record written before it existed reads as mobile, an unreadable row costs one tab instead of the list |
+| `LoginOriginTest` | Autofill scope: apex/subdomain matching in one direction only, `www` equivalence, no downgrade to `http`, bare hosts read as `https`, unsupported schemes rejected |
+| `FilterListStoreTest` | Which copy of a list is read, atomic replacement, short bodies and HTML error pages refused, interrupted `.part` downloads ignored, corrupt metadata tolerated, `clear()` back to bundled |
+
+### Instrumented tests
+
+The UI and the WebView-backed tab model need a device:
+
+```bash
+./gradlew :app:connectedDebugAndroidTest
+```
+
+| Test | Covers |
+| --- | --- |
+| `TabSwitcherScreenTest` | Tabs counted and listed, addresses shown as hosts, tapping a card selects that tab, start-page tabs named as such, close/new-tab wired to the right ids |
+| `BrowserControllerTabTest` | New tabs counted and activated, selection keeps each tab's address, closing the last tab leaves a start page, and the desktop-site flag is written with the tab and restored from it |
+| `FillPasswordBarTest` | One login fills straight away, several open the picker, dismissing fills nothing |
 
 ---
 
@@ -469,17 +540,18 @@ BrowSe/
 ├── app/
 │   └── src/
 │       ├── main/
-│       │   ├── assets/                  filter lists, fingerprint.js, privacy.js, long_press.js
+│       │   ├── assets/                  filter lists, fingerprint.js, privacy.js, long_press.js, autofill.js
 │       │   ├── java/dev/browse/browser/
 │       │   │   ├── MainActivity.kt      tabbed browser (plus IncognitoActivity, WebAppActivity)
 │       │   │   ├── data/                settings, JSON store, models, search engines
-│       │   │   │   └── vault/           password store, export envelope, import parsers
-│       │   │   ├── filter/              list parser, matcher, cosmetic index
+│       │   │   │   └── vault/           password store, export envelope, import parsers, origin rule
+│       │   │   ├── filter/              list parser, matcher, cosmetic index, refresh store
 │       │   │   ├── ui/                  Compose screens, BrowserController, shared M3 blocks
 │       │   │   │   └── theme/           palette, window chrome, expressive tokens
-│       │   │   └── web/                 WebView factory, clients, bridges, downloads, locale
-│       │   └── res/                     launcher artwork, themes
-│       └── test/                        JVM unit tests
+│       │   │   └── web/                 WebView factory, clients, bridges, image transfer, downloads
+│       │   └── res/                     launcher artwork, themes, FileProvider paths
+│       ├── test/                        JVM unit tests
+│       └── androidTest/                 instrumented Compose and tab-model tests
 ├── LICENSE                               MIT licence
 ├── docs/readme/                          README artwork
 ├── docs/releases/                        release notes, one file per version
@@ -497,7 +569,7 @@ tooling.
 | --- | --- |
 | **General** | Search engine (Google, DuckDuckGo, Startpage, Brave, Bing, Ecosia), restore tabs on launch, show full URL, site language |
 | **Appearance** | Theme (system / light / dark), dynamic colour, start-page style, greeting name, shortcuts and frequently-visited toggles, custom shortcuts |
-| **Privacy & security** | Block ads, block trackers, cosmetic filtering, block third-party cookies, HTTPS only, Do Not Track, safe browsing, passwords (encrypted vault with import/export), JavaScript |
+| **Privacy & security** | Block ads, block trackers, cosmetic filtering, block third-party cookies, HTTPS only, Do Not Track, safe browsing, passwords (encrypted vault with import/export), fill saved passwords, filter lists (refresh / restore bundled), JavaScript |
 | **Fingerprint** | Off / random / custom, device profile, seed, and per-surface toggles for canvas, audio, WebGL and screen |
 | **Data** | Save browsing data, clear on exit, clear history, clear bookmarks |
 
@@ -508,15 +580,17 @@ off — while staying compatible with ordinary sites.
 
 ## Known limits and roadmap
 
-- **Filter lists are bundled snapshots.** They are parsed at startup; there is no in-app
-  updater yet, so refreshing them means shipping a new APK.
+- **Filter lists are refreshed by hand.** Settings → Filter lists downloads the current text of
+  each list, but nothing happens on its own: the app makes no outbound request you did not ask
+  for. Refreshed copies live in app storage and revert to the bundled snapshot on demand.
 - **Fingerprint spoofing is best-effort.** It keeps the obvious surfaces consistent
   (UA, client hints, screen, DPR, WebGL, canvas, audio); it is not a hardened
   anti-detect browser and does not try to defeat every statistical heuristic.
 - **No sync, extensions, reader mode or PDF export.** The goal is a small browser that
   is fully understandable, not a Chromium feature clone.
-- **The vault has no autofill yet.** Copying from the list is the way in; filling login forms
-  automatically needs a page-side script and a per-origin match, which is the next step.
+- **Autofill fills, it does not save.** A login is only offered on the host it was saved for,
+  matched on-device through `LoginOrigin`; adding or changing one happens in Settings → Passwords.
+  There is no "save this password?" prompt yet, and no cross-device sync.
 - **The vault opens with the app.** It is encrypted against extraction from the device, not
   against someone using the unlocked phone: there is no master passphrase or biometric gate.
   The flip side of a keystore-held key is that a keystore reset — a factory reset, or restoring
@@ -527,11 +601,19 @@ off — while staying compatible with ordinary sites.
   the browser's cookies and history by design — it is the same session, not a second one.
 - **The desktop-site choice is remembered per tab, not per site.** A tab comes back in the mode
   it was left in, but a new tab on the same host starts on the mobile site; per-host memory is
-  on the list.
-- **UI is verified by build and manual QA.** There are no instrumented tests yet.
+  next.
+- **One identity leak is still open.** Switching a tab from desktop back to mobile while
+  fingerprint spoofing is off leaves the desktop `Sec-CH-UA-Mobile` client hint in place until
+  the tab is recreated. The user agent is already correct; clearing the hints costs a WebView
+  rebuild, which is why it is a separate change.
+- **Image actions need a real URL.** `data:` and `blob:` images can be viewed but not copied,
+  shared or downloaded — there is no address to fetch them by.
+- **Instrumented tests are new and run on hardware.** `connectedDebugAndroidTest` covers the tab
+  model, the tab switcher and the autofill bar; everything else is still verified by build and
+  manual QA.
 
-Planned next: filter-list refresh, find-in-page, password autofill, and instrumented Compose
-tests for the tab model.
+Planned next: per-site desktop memory, clearing client hints on a mode switch back to mobile, a
+save-password prompt on form submit, and a scheduled (opt-in) filter refresh.
 
 ---
 

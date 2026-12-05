@@ -40,6 +40,8 @@ object BrowseWebView {
         chromeClient: WebChromeClient,
         downloadListener: DownloadListener,
         onLinkLongPress: (url: String, text: String) -> Unit = { _, _ -> },
+        onImageLongPress: (src: String, link: String?, alt: String) -> Unit = { _, _, _ -> },
+        onLoginFieldDetected: () -> Unit = {},
         onPageTouch: () -> Unit = {},
     ): WebView {
         val webView = WebView(context)
@@ -58,7 +60,13 @@ object BrowseWebView {
         }
         // Attached before the first navigation: the interface has to exist by the time the
         // document-start script runs, and that happens as the page is created.
-        webView.addJavascriptInterface(LinkPressBridge(onLinkLongPress), LinkPressBridge.NAME)
+        webView.addJavascriptInterface(
+            LinkPressBridge(onLongPress = onLinkLongPress, onImageLongPress = onImageLongPress),
+            LinkPressBridge.NAME,
+        )
+        // Same rule as the link bridge: present from the first frame, inert unless the page
+        // script calls it, and it reports nothing but "a login form is here".
+        webView.addJavascriptInterface(AutofillBridge(onLoginFieldDetected), AutofillBridge.NAME)
         webView.isVerticalScrollBarEnabled = true
         webView.settings.apply {
             javaScriptEnabled = settings.javaScriptEnabled
@@ -185,9 +193,25 @@ object BrowseWebView {
             // Long press reports through the bridge installed in [create]; the script no-ops
             // when the bridge is missing, so it can be appended unconditionally.
             append(asset(context, LinkPressBridge.BROWSE_LINK_SCRIPT)).append('\n')
+            // Login-form detection is opt-in with autofill itself: with the setting off there is
+            // nothing to offer, so the script is not shipped to pages either.
+            if (settings.autofillPasswords) {
+                append(asset(context, AutofillBridge.SCRIPT)).append('\n')
+            }
         }
         if (script.isBlank()) return
         runCatching { WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*")) }
+    }
+
+    /**
+     * Installs the login-form script into a view that was created while autofill was off.
+     *
+     * The script is idempotent, so re-evaluating it on a view that already ran it is a no-op.
+     */
+    fun applyAutofillScript(webView: WebView) {
+        val script = asset(webView.context, AutofillBridge.SCRIPT)
+        if (script.isBlank()) return
+        webView.evaluateJavascript(script, null)
     }
 
     fun asset(context: Context, name: String): String =

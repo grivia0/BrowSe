@@ -71,6 +71,13 @@ data class AppSettings(
     val doNotTrack: Boolean = true,
     val safeBrowsing: Boolean = false,
     val javaScriptEnabled: Boolean = true,
+    /**
+     * Offer saved logins on the sites their credentials were saved for.
+     *
+     * Off by default: a password manager that starts filling forms before the user asked for it
+     * is a surprise in a browser whose pitch is not surprising them.
+     */
+    val autofillPasswords: Boolean = false,
 
     // Data
     val saveBrowsingData: Boolean = true,

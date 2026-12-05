@@ -86,6 +86,7 @@ class WebAppActivity : ComponentActivity() {
                 }
             },
             standaloneUrl = url,
+            vault = app.vault,
         )
         val label = intent?.getStringExtra(EXTRA_TITLE).orEmpty()
 

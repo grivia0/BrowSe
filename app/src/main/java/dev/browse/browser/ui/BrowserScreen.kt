@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Smartphone
@@ -70,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,7 +92,11 @@ import dev.browse.browser.ui.theme.BrowSeTheme
 import dev.browse.browser.ui.theme.ElevationLevels
 import dev.browse.browser.ui.theme.Emphasized
 import dev.browse.browser.ui.theme.ExpressiveMotion
+import dev.browse.browser.web.ImageTransfer
 import dev.browse.browser.web.WebAppShortcuts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.net.URI
 
 /** Secondary screens that render on top of the browser chrome. */
@@ -145,6 +152,9 @@ fun BrowserScreen(
     val history by controller.history.collectAsState()
     val downloads by controller.downloads.collectAsState()
     val linkTarget by controller.linkTarget.collectAsState()
+    val imageTarget by controller.imageTarget.collectAsState()
+    val fillOffer by controller.fillOffer.collectAsState()
+    val find by controller.find.collectAsState()
 
     var panel by remember { mutableStateOf<Panel?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -152,6 +162,7 @@ fun BrowserScreen(
     var confirmCloseIncognito by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
 
     val active = ui.activeTab
     val page = active?.page ?: PageState()
@@ -161,12 +172,78 @@ fun BrowserScreen(
     // recomposes when the store changes.
     val bookmarked = page.url != null && bookmarks.any { it.url == page.url }
 
+    /**
+     * Runs one image-sheet action.
+     *
+     * "Copy image" and "Share image" need the bytes rather than the address, so they fetch
+     * through [ImageTransfer] off the main thread. Both degrade to the URL: a share sheet with
+     * the address in it is still useful, and an empty clipboard is not.
+     */
+    fun runImageAction(action: ImageAction, target: ImageTarget) {
+        val link = target.link
+        when (action) {
+            ImageAction.OPEN_IN_NEW_TAB -> controller.openImageInNewTab(target.url)
+            ImageAction.DOWNLOAD -> {
+                if (!controller.downloadImage(target.url)) {
+                    Toast.makeText(context, "This image cannot be downloaded", Toast.LENGTH_SHORT)
+                        .show()
+                }
+            }
+            ImageAction.COPY_ADDRESS -> {
+                controller.dismissImageTarget()
+                copyLink(context, target.url)
+            }
+            ImageAction.SEARCH_LENS -> {
+                controller.dismissImageTarget()
+                controller.openImageInNewTab(lensUrl(target.url))
+            }
+            ImageAction.OPEN_LINK -> link?.let {
+                controller.dismissImageTarget()
+                controller.loadInput(it)
+            }
+            ImageAction.OPEN_LINK_NEW_TAB -> link?.let {
+                controller.dismissImageTarget()
+                controller.openLinkInNewTab(it)
+            }
+            ImageAction.COPY_LINK -> link?.let {
+                controller.dismissImageTarget()
+                copyLink(context, it)
+            }
+            ImageAction.COPY_IMAGE, ImageAction.SHARE_IMAGE -> {
+                val share = action == ImageAction.SHARE_IMAGE
+                val url = target.url
+                val userAgent = controller.userAgent()
+                val referer = controller.currentUrl()
+                controller.dismissImageTarget()
+                scope.launch {
+                    val image = withContext(Dispatchers.IO) {
+                        ImageTransfer.fetch(context, url, userAgent, referer)
+                    }
+                    when {
+                        image != null && share -> ImageTransfer.share(context, image)
+                        image != null -> if (!ImageTransfer.copy(context, image)) {
+                            Toast.makeText(context, "This image cannot be copied", Toast.LENGTH_SHORT)
+                                .show()
+                        }
+                        share -> shareLink(context, url)
+                        else -> Toast
+                            .makeText(context, "This image cannot be copied", Toast.LENGTH_SHORT)
+                            .show()
+                    }
+                }
+            }
+        }
+    }
+
     BackHandler(enabled = panel != null) { panel = null }
     BackHandler(enabled = panel == null && page.canGoBack) { controller.goBack() }
     // Incognito has no tab to go back to: the last back press leaves the session.
     BackHandler(enabled = panel == null && !page.canGoBack && onCloseIncognito != null) {
         confirmCloseIncognito = true
     }
+    // Registered last, so it wins over "back navigates the page" while the bar is open: the bar
+    // is the top-most thing the user is working in.
+    BackHandler(enabled = find.active) { controller.closeFind() }
 
     LaunchedEffect(panel) {
         if (panel == Panel.TABS) controller.capturePreviews()
@@ -184,61 +261,82 @@ fun BrowserScreen(
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 topBar = {
-                    BrowserTopBar(
-                        page = page,
-                        showFullUrl = settings.showFullUrl,
-                        incognito = controller.incognito,
-                        menuOpen = menuOpen,
-                        onMenuOpenChange = { menuOpen = it },
-                        onGo = controller::loadInput,
-                        onReload = controller::reload,
-                        onStop = controller::stopLoading,
-                        isDesktop = active?.record?.desktop == true,
-                        canIncognito = onNewIncognito != null,
-                        onMenuAction = { action ->
-                            menuOpen = false
-                            when (action) {
-                                MenuAction.NEW_TAB -> controller.newTab()
-                                MenuAction.NEW_INCOGNITO -> onNewIncognito?.invoke(null)
-                                MenuAction.CLOSE_INCOGNITO -> confirmCloseIncognito = true
-                                MenuAction.BOOKMARKS -> panel = Panel.BOOKMARKS
-                                MenuAction.HISTORY -> panel = Panel.HISTORY
-                                MenuAction.DOWNLOADS -> panel = Panel.DOWNLOADS
-                                MenuAction.DESKTOP -> controller.toggleDesktopMode()
-                                MenuAction.ADD_TO_HOME -> {
-                                    val url = page.url?.takeIf { it.startsWith("http") }
-                                    if (url != null) {
-                                        val message = when (
-                                            WebAppShortcuts.pin(context, url, page.title)
-                                        ) {
-                                            WebAppShortcuts.Result.REQUESTED ->
-                                                "Confirm the shortcut on your home screen"
-                                            WebAppShortcuts.Result.UNSUPPORTED ->
-                                                "This launcher does not support shortcuts"
-                                            WebAppShortcuts.Result.INVALID ->
-                                                "This page cannot be added"
+                    Column(Modifier.background(MaterialTheme.colorScheme.background)) {
+                        BrowserTopBar(
+                            page = page,
+                            showFullUrl = settings.showFullUrl,
+                            incognito = controller.incognito,
+                            menuOpen = menuOpen,
+                            onMenuOpenChange = { menuOpen = it },
+                            onGo = controller::loadInput,
+                            onReload = controller::reload,
+                            onStop = controller::stopLoading,
+                            isDesktop = active?.record?.desktop == true,
+                            canIncognito = onNewIncognito != null,
+                            onMenuAction = { action ->
+                                menuOpen = false
+                                when (action) {
+                                    MenuAction.NEW_TAB -> controller.newTab()
+                                    MenuAction.NEW_INCOGNITO -> onNewIncognito?.invoke(null)
+                                    MenuAction.CLOSE_INCOGNITO -> confirmCloseIncognito = true
+                                    MenuAction.BOOKMARKS -> panel = Panel.BOOKMARKS
+                                    MenuAction.HISTORY -> panel = Panel.HISTORY
+                                    MenuAction.DOWNLOADS -> panel = Panel.DOWNLOADS
+                                    MenuAction.FIND_IN_PAGE -> controller.openFind()
+                                    MenuAction.DESKTOP -> controller.toggleDesktopMode()
+                                    MenuAction.ADD_TO_HOME -> {
+                                        val url = page.url?.takeIf { it.startsWith("http") }
+                                        if (url != null) {
+                                            val message = when (
+                                                WebAppShortcuts.pin(context, url, page.title)
+                                            ) {
+                                                WebAppShortcuts.Result.REQUESTED ->
+                                                    "Confirm the shortcut on your home screen"
+                                                WebAppShortcuts.Result.UNSUPPORTED ->
+                                                    "This launcher does not support shortcuts"
+                                                WebAppShortcuts.Result.INVALID ->
+                                                    "This page cannot be added"
+                                            }
+                                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                         }
-                                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                     }
+                                    MenuAction.SHARE -> shareLink(context, page.url)
+                                    MenuAction.SETTINGS -> panel = Panel.SETTINGS
+                                    MenuAction.CLOSE_TAB -> active?.let { controller.closeTab(it.record.id) }
                                 }
-                                MenuAction.SHARE -> shareLink(context, page.url)
-                                MenuAction.SETTINGS -> panel = Panel.SETTINGS
-                                MenuAction.CLOSE_TAB -> active?.let { controller.closeTab(it.record.id) }
-                            }
-                        },
-                    )
+                            },
+                        )
+                        if (find.active) {
+                            FindBar(
+                                state = find,
+                                onQueryChange = controller::setFindQuery,
+                                onPrevious = { controller.findNext(reverse = true) },
+                                onNext = { controller.findNext() },
+                                onClose = controller::closeFind,
+                            )
+                        }
+                    }
                 },
                 bottomBar = {
-                    BrowserBottomBar(
-                        page = page,
-                        tabCount = ui.tabs.size,
-                        bookmarked = bookmarked,
-                        onBack = controller::goBack,
-                        onForward = controller::goForward,
-                        onHome = controller::goHome,
-                        onTabs = { panel = Panel.TABS },
-                        onBookmark = { controller.toggleBookmark() },
-                    )
+                    Column {
+                        fillOffer?.let { offer ->
+                            FillPasswordBar(
+                                offer = offer,
+                                onFill = controller::fillCredential,
+                                onDismiss = controller::dismissFillOffer,
+                            )
+                        }
+                        BrowserBottomBar(
+                            page = page,
+                            tabCount = ui.tabs.size,
+                            bookmarked = bookmarked,
+                            onBack = controller::goBack,
+                            onForward = controller::goForward,
+                            onHome = controller::goHome,
+                            onTabs = { panel = Panel.TABS },
+                            onBookmark = { controller.toggleBookmark() },
+                        )
+                    }
                 },
             ) { padding ->
                 // Both regions close an open address search on any tap: the page area (start
@@ -305,6 +403,7 @@ fun BrowserScreen(
                 Panel.SETTINGS -> {
                     val filterStatus by FilterLists.status.collectAsState()
                     val blockedCount by FilterLists.blockedCount.collectAsState()
+                    val filterRefresh by FilterLists.refresh.collectAsState()
                     SettingsScreen(
                         settings = settings,
                         repo = settingsRepo,
@@ -315,6 +414,9 @@ fun BrowserScreen(
                         onClearBookmarks = controller::clearBookmarks,
                         onOpenHistory = { panel = Panel.HISTORY },
                         onOpenBookmarks = { panel = Panel.BOOKMARKS },
+                        filterRefresh = filterRefresh,
+                        onRefreshFilters = { FilterLists.requestRefresh(context) },
+                        onRestoreFilters = { FilterLists.restoreBundled(context) },
                         onOpenPasswords = vault?.let { { panel = Panel.PASSWORDS } },
                     )
                 }
@@ -420,9 +522,28 @@ fun BrowserScreen(
                     },
                 )
             }
+
+            imageTarget?.let { target ->
+                ImageMenuSheet(
+                    target = target,
+                    pageHost = displayUrl(controller.currentUrl(), full = false),
+                    onDismiss = controller::dismissImageTarget,
+                    onAction = { action -> runImageAction(action, target) },
+                )
+            }
         }
     }
 }
+
+/**
+ * Google Lens' reverse-image search, addressed by URL.
+ *
+ * Lens is the one image action that needs an outside service, which is why it sits last in the
+ * sheet and is named after that service: the user who taps it knows where the picture's address
+ * is going.
+ */
+internal fun lensUrl(imageUrl: String): String =
+    "https://lens.google.com/uploadbyurl?url=" + Uri.encode(imageUrl)
 
 private enum class MenuAction {
     NEW_TAB,
@@ -431,6 +552,7 @@ private enum class MenuAction {
     BOOKMARKS,
     HISTORY,
     DOWNLOADS,
+    FIND_IN_PAGE,
     DESKTOP,
     ADD_TO_HOME,
     SHARE,
@@ -595,6 +717,12 @@ private fun BrowserMenu(
                 text = { Text("Downloads") },
                 leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
                 onClick = { onAction(MenuAction.DOWNLOADS) },
+            )
+            DropdownMenuItem(
+                text = { Text("Find in page") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                enabled = page.url?.startsWith("http") == true,
+                onClick = { onAction(MenuAction.FIND_IN_PAGE) },
             )
             HorizontalDivider()
             DropdownMenuItem(

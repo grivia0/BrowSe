@@ -26,11 +26,15 @@ import dev.browse.browser.data.SettingsRepository
 import dev.browse.browser.data.TabGroup
 import dev.browse.browser.data.TabRecord
 import dev.browse.browser.data.TabUi
+import dev.browse.browser.data.vault.Credential
+import dev.browse.browser.data.vault.LoginOrigin
+import dev.browse.browser.data.vault.PasswordVault
 import dev.browse.browser.filter.FilterLists
 import dev.browse.browser.web.BrowseClient
 import dev.browse.browser.web.BrowseWebView
 import dev.browse.browser.web.BrowserLocale
 import dev.browse.browser.web.Downloads
+import dev.browse.browser.web.ImageTransfer
 import dev.browse.browser.web.PageHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +49,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -59,6 +64,39 @@ typealias FileChooserHandler = (WebChromeClient.FileChooserParams, ValueCallback
  * sheet's title; it may be blank when the anchor is an image.
  */
 data class LinkTarget(val url: String, val text: String)
+
+/**
+ * An image the user long-pressed in a page.
+ *
+ * `link` is the anchor the image was wrapped in, when there was one: a thumbnail inside a link
+ * is both a picture and a link, so the sheet offers both sets of actions. `alt` is the image's
+ * alt text — the closest thing a picture has to a title.
+ */
+data class ImageTarget(val url: String, val link: String?, val alt: String)
+
+/**
+ * A saved login the user can apply to the page on screen.
+ *
+ * `host` is the page's host, shown in the fill bar; `credentials` are the entries whose saved
+ * URL the current origin is allowed to use (see [LoginOrigin]). Holding the list here — rather
+ * than in Compose state — keeps the origin check in one place, next to the fill itself.
+ */
+data class FillOffer(val host: String, val credentials: List<Credential>)
+
+/**
+ * State of the find-in-page bar.
+ *
+ * `current` is 1-based because that is what the bar shows ("3 of 12"); 0 means "no active
+ * match yet" — the engine reports the total before it moves to a hit, and a bar reading "0 of
+ * 12" for that frame would look broken. `total == 0` with a non-blank query is the
+ * no-results case.
+ */
+data class FindState(
+    val active: Boolean = false,
+    val query: String = "",
+    val current: Int = 0,
+    val total: Int = 0,
+)
 
 /**
  * Owns the tab model and the live WebViews.
@@ -80,6 +118,8 @@ class BrowserController(
      * user left in the browser itself.
      */
     standaloneUrl: String? = null,
+    /** The password vault; null in incognito, which must not read stored secrets. */
+    private val vault: PasswordVault? = null,
 ) : PageHost {
 
     /** Non-null in a pinned web app: the single URL it renders, or null in the tabbed browser. */
@@ -103,6 +143,18 @@ class BrowserController(
      */
     private val _linkTarget = MutableStateFlow<LinkTarget?>(null)
     val linkTarget: StateFlow<LinkTarget?> = _linkTarget.asStateFlow()
+
+    /** Find-in-page bar, open or closed, plus the active tab's match counter. */
+    private val _find = MutableStateFlow(FindState())
+    val find: StateFlow<FindState> = _find.asStateFlow()
+
+    /** The long-pressed image whose action sheet is open, or null. */
+    private val _imageTarget = MutableStateFlow<ImageTarget?>(null)
+    val imageTarget: StateFlow<ImageTarget?> = _imageTarget.asStateFlow()
+
+    /** Saved logins the current page may be filled with, or null while nothing is offered. */
+    private val _fillOffer = MutableStateFlow<FillOffer?>(null)
+    val fillOffer: StateFlow<FillOffer?> = _fillOffer.asStateFlow()
 
     /**
      * Emits for each touch that lands on a page.
@@ -136,6 +188,7 @@ class BrowserController(
     private val retired = mutableListOf<WebView>()
     private var appliedSignature: String = settingsRepo.current.fingerprintSignature()
     private var appliedLanguage: String = settingsRepo.current.webLanguage
+    private var appliedAutofill: Boolean = settingsRepo.current.autofillPasswords
 
     private val chromeClient = object : WebChromeClient() {
         override fun onProgressChanged(view: WebView, newProgress: Int) {
@@ -251,6 +304,10 @@ class BrowserController(
     fun selectTab(tabId: String) {
         if (_ui.value.activeTabId == tabId) return
         _linkTarget.value = null
+        _imageTarget.value = null
+        _fillOffer.value = null
+        // The highlights belong to the view that was on screen; carry none of it to the new tab.
+        endFind()
         val now = System.currentTimeMillis()
         _ui.value = _ui.value.copy(
             tabs = _ui.value.tabs.map {
@@ -338,6 +395,7 @@ class BrowserController(
         val url = normalize(input)
         if (url.isEmpty()) return
         _linkTarget.value = null
+        _imageTarget.value = null
         val tabId = _ui.value.activeTabId ?: run {
             newTab(url)
             return
@@ -383,6 +441,50 @@ class BrowserController(
         persistTabs()
     }
 
+    /**
+     * Opens the find bar for the active tab.
+     *
+     * The bar is per-view state, not per-tab: closing it clears the highlights, and the
+     * counter starts empty until the engine reports a count for the query.
+     */
+    fun openFind() {
+        if (_find.value.active) return
+        _find.value = FindState(active = true)
+    }
+
+    fun closeFind() = endFind()
+
+    /**
+     * Drops the find bar and the highlights it left behind.
+     *
+     * `clearMatches` has to reach the view that is still showing them, so this runs before the
+     * active tab pointer moves (see [selectTab]).
+     */
+    private fun endFind() {
+        if (!_find.value.active) return
+        activeWebView()?.clearMatches()
+        _find.value = FindState()
+    }
+
+    fun setFindQuery(query: String) {
+        // Counts are dropped on every keystroke: `findAllAsync` answers asynchronously, and the
+        // previous query's "7 of 312" next to new text reads as a result for that text.
+        _find.value = _find.value.copy(query = query, current = 0, total = 0)
+        val view = activeWebView() ?: return
+        if (query.isEmpty()) {
+            view.clearMatches()
+            return
+        }
+        view.findAllAsync(query)
+    }
+
+    /** Moves to the next (or previous) match, wrapping around at either end. */
+    fun findNext(reverse: Boolean = false) {
+        val view = activeWebView() ?: return
+        if (_find.value.total == 0) return
+        view.findNext(!reverse)
+    }
+
     fun toggleBookmark(): Boolean {
         val page = _ui.value.activeTab?.page ?: return false
         val url = page.url?.takeIf { it.startsWith("http") } ?: return false
@@ -397,17 +499,116 @@ class BrowserController(
     override fun onLinkLongPressed(tabId: String, url: String, text: String) {
         // A background tab's bridge must not open a sheet over the page the user is looking at.
         if (tabId != _ui.value.activeTabId) return
+        _imageTarget.value = null
         _linkTarget.value = LinkTarget(url, text)
+    }
+
+    override fun onImageLongPressed(tabId: String, src: String, link: String?, alt: String) {
+        if (tabId != _ui.value.activeTabId) return
+        _linkTarget.value = null
+        _imageTarget.value = ImageTarget(src, link, alt)
     }
 
     fun dismissLinkTarget() {
         _linkTarget.value = null
     }
 
+    fun dismissImageTarget() {
+        _imageTarget.value = null
+    }
+
     /** Opens [url] in a new tab and switches to it, like the tab switcher's "+". */
     fun openLinkInNewTab(url: String) {
         _linkTarget.value = null
         newTab(url = normalize(url))
+    }
+
+    /** Opens the long-pressed image on its own, which is what "open image in new tab" means. */
+    fun openImageInNewTab(url: String) {
+        _imageTarget.value = null
+        newTab(url = url)
+    }
+
+    /**
+     * Hands the long-pressed image to DownloadManager.
+     *
+     * Returns false when the request is rejected, so the sheet can say so instead of closing on
+     * an action that did nothing. The image is fetched with the tab's own user agent, because a
+     * CDN that served the picture to the page will refuse a bare browser-version request.
+     */
+    fun downloadImage(url: String): Boolean {
+        _imageTarget.value = null
+        val userAgent = activeWebView()?.settings?.userAgentString
+        val id = Downloads.enqueue(appContext, url, userAgent, null, null) ?: return false
+        if (incognito) return true
+        store.addDownload(
+            DownloadEntry(
+                id = id,
+                url = url,
+                fileName = Downloads.fileName(url, null, null),
+                mimeType = ImageTransfer.guessMimeType(url),
+                status = DownloadManager.STATUS_PENDING,
+                bytesDownloaded = 0L,
+                totalBytes = 0L,
+                startedAt = System.currentTimeMillis(),
+            )
+        )
+        return true
+    }
+
+    /** The user agent the active tab sends; image fetches must match the page's own requests. */
+    fun userAgent(): String? = activeWebView()?.settings?.userAgentString
+
+    /** URL of the page on screen, used as the `Referer` for image fetches. */
+    fun currentUrl(): String? = _ui.value.activeTab?.page?.url
+
+    // ---------------------------------------------------------------- autofill
+
+    /**
+     * Called from the page when a login form appears or its password box takes focus.
+     *
+     * The page only reports the event; whether anything is offered is decided here, from the
+     * vault and the setting, so a page cannot ask for credentials by claiming to have a form.
+     */
+    fun onLoginFieldDetected(tabId: String) {
+        if (tabId != _ui.value.activeTabId) return
+        _fillOffer.value = offerForActiveTab()
+    }
+
+    private fun offerForActiveTab(): FillOffer? {
+        if (incognito) return null
+        if (!settingsRepo.current.autofillPasswords) return null
+        val store = vault ?: return null
+        val tabId = _ui.value.activeTabId ?: return null
+        val url = views[tabId]?.url ?: _ui.value.activeTab?.page?.url ?: return null
+        if (!url.startsWith("http")) return null
+        val matches = store.entries.value.filter { it.isUsable && LoginOrigin.matches(url, it.url) }
+        if (matches.isEmpty()) return null
+        return FillOffer(host = LoginOrigin.host(url).orEmpty(), credentials = matches)
+    }
+
+    /**
+     * Writes [credential] into the page's login form.
+     *
+     * The origin is checked again here rather than trusted from the offer: a redirect or a
+     * `history.pushState` between the tap and this call would otherwise fill the credentials
+     * into whatever document happened to be on screen.
+     */
+    fun fillCredential(credential: Credential) {
+        _fillOffer.value = null
+        val view = activeWebView() ?: return
+        val url = view.url ?: return
+        if (!LoginOrigin.matches(url, credential.url)) return
+        // JSONObject.quote escapes the values as JavaScript string literals, so quotes,
+        // backslashes and newlines in a password cannot break out of the call.
+        val script = "(function(){try{var f=window.__browseAutofillFill;return f?f(" +
+            JSONObject.quote(credential.username) + "," +
+            JSONObject.quote(credential.password) + "):false;}catch(e){return false;}})();"
+        view.evaluateJavascript(script, null)
+    }
+
+    fun dismissFillOffer() {
+        _fillOffer.value = null
     }
 
     // ---------------------------------------------------------------- WebViews
@@ -427,6 +628,7 @@ class BrowserController(
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun createView(tabId: String): WebView {
         val record = _ui.value.tabs.firstOrNull { it.record.id == tabId }?.record
         // A restored tab re-asks the network for its document instead of taking whatever is
@@ -447,8 +649,20 @@ class BrowserController(
                 onDownload(tabId, url, userAgent, contentDisposition, mimeType, contentLength)
             },
             onLinkLongPress = { url, text -> onLinkLongPressed(tabId, url, text) },
+            onImageLongPress = { src, link, alt -> onImageLongPressed(tabId, src, link, alt) },
+            onLoginFieldDetected = { onLoginFieldDetected(tabId) },
             onPageTouch = { _pageTouch.tryEmit(Unit) },
         )
+        // Only the tab on screen owns the counter: a background tab finishing a load must not
+        // overwrite the count for the page the user is looking at.
+        view.setFindListener { matchIndex, matchesCount, _ ->
+            if (tabId != _ui.value.activeTabId) return@setFindListener
+            val total = matchesCount.coerceAtLeast(0)
+            _find.value = _find.value.copy(
+                current = if (total == 0) 0 else (matchIndex + 1).coerceIn(1, total),
+                total = total,
+            )
+        }
         views[tabId] = view
         if (freshStart) {
             freshResponseTabs += tabId
@@ -487,6 +701,13 @@ class BrowserController(
                 page = it.page.copy(url = url, loading = true, progress = 0, error = null),
             )
         }
+        // The match counter described the previous document; keeping it while the new one loads
+        // would show "7 of 312" for a page that has not been searched yet.
+        if (tabId == _ui.value.activeTabId && _find.value.active) {
+            _find.value = _find.value.copy(current = 0, total = 0)
+        }
+        // The offer belonged to the document that is being replaced.
+        if (tabId == _ui.value.activeTabId) _fillOffer.value = null
     }
 
     override fun onPageCommitted(tabId: String, view: WebView, url: String) {
@@ -514,6 +735,11 @@ class BrowserController(
         }
         if (!incognito && settingsRepo.current.saveBrowsingData && url.startsWith("http")) {
             store.addHistory(url, title.ifBlank { url })
+        }
+        // A navigation inside the same tab replaces the document, and with it every highlight.
+        // Re-running the query keeps the bar's counter true to what is on screen.
+        if (tabId == _ui.value.activeTabId && _find.value.active) {
+            _find.value.query.takeIf { it.isNotEmpty() }?.let { view.findAllAsync(it) }
         }
         endFreshResponse(tabId)
         persistTabs()
@@ -703,6 +929,15 @@ class BrowserController(
             appliedSignature = signature
             rebuildViews()
             return
+        }
+        if (settings.autofillPasswords != appliedAutofill) {
+            appliedAutofill = settings.autofillPasswords
+            if (settings.autofillPasswords) {
+                // Views created while the setting was off never ran the login-form script.
+                views.values.forEach { BrowseWebView.applyAutofillScript(it) }
+            } else {
+                _fillOffer.value = null
+            }
         }
         views.values.forEach { view ->
             BrowseWebView.applyCookiePolicy(view, settings)
