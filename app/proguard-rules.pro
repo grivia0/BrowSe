@@ -6,3 +6,10 @@
 #
 # Add rules below if that ever changes — a new JS bridge that is not annotated, a
 # getIdentifier-based resource lookup, or a class named in a string.
+
+# WorkManager builds its workers through a constructor lookup on a class name that is only known
+# at run time, so the class and its (Context, WorkerParameters) constructor have to survive
+# shrinking even though nothing in our code calls them directly.
+-keep class dev.browse.browser.filter.FilterRefreshWorker {
+    <init>(android.content.Context, androidx.work.WorkerParameters);
+}

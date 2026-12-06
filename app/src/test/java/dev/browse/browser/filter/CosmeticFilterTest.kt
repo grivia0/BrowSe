@@ -55,6 +55,67 @@ class CosmeticFilterTest {
     }
 
     @Test
+    fun generichideKeepsGenericSelectorsOffTheSiteThatAsksForIt() {
+        val engine = engine(
+            "##.ad-slot",
+            "example.com##.sponsored",
+            "@@||www.example.com^\$generichide",
+        )
+        val onExample = engine.cosmeticCss("https://www.example.com/watch")
+        assertFalse("generic rules must not apply here", onExample.contains(".ad-slot"))
+        assertTrue("the site's own rules still apply", onExample.contains(".sponsored"))
+
+        assertTrue(engine.cosmeticCss("https://elsewhere.test/").contains(".ad-slot"))
+    }
+
+    @Test
+    fun elemhideTurnsElementHidingOffEntirely() {
+        val engine = engine("##.ad-slot", "example.com##.sponsored", "@@||example.com^\$elemhide")
+        assertTrue(engine.cosmeticCss("https://example.com/").isEmpty())
+        assertTrue(engine.cosmeticCss("https://other.test/").contains(".ad-slot"))
+    }
+
+    @Test
+    fun specifichideKeepsOnlyTheSitesOwnRulesOff() {
+        val engine = engine(
+            "##.ad-slot",
+            "example.com##.sponsored",
+            "@@||example.com^\$specifichide",
+        )
+        val css = engine.cosmeticCss("https://example.com/")
+        assertTrue(css.contains(".ad-slot"))
+        assertFalse(css.contains(".sponsored"))
+    }
+
+    @Test
+    fun aDomainScopedElementHidingExceptionIsHonoured() {
+        val engine = engine(
+            "##.ad-slot",
+            "@@*\$generichide,domain=example.com|other.test",
+        )
+        assertFalse(engine.cosmeticCss("https://example.com/").contains(".ad-slot"))
+        assertFalse(engine.cosmeticCss("https://other.test/").contains(".ad-slot"))
+        assertTrue(engine.cosmeticCss("https://third.test/").contains(".ad-slot"))
+    }
+
+    @Test
+    fun theBundledEasyListTurnsGenericHidingOffOnYouTube() {
+        val file = File("src/main/assets/filters/easylist.txt")
+        assumeTrue("EasyList asset not present, skipping smoke test", file.exists())
+
+        val engine = FilterEngine.build(listOf(FilterParser().parseAll(file.readLines().asSequence())))
+        // EasyList ships `@@||www.youtube.com^$generichide`, and honouring it is what keeps
+        // YouTube's own menus from being hidden by a generic `.something` rule.
+        val youtube = engine.cosmeticCss("https://www.youtube.com/watch?v=abc")
+        val elsewhere = engine.cosmeticCss("https://news.test/article")
+        assertTrue("expected the generic set everywhere else", elsewhere.length > 100_000)
+        assertTrue(
+            "YouTube should be down to its own rules, was ${youtube.length} bytes",
+            youtube.length < elsewhere.length / 5,
+        )
+    }
+
+    @Test
     fun realEasyListParsesAndBlocksKnownAds() {
         val file = File("src/main/assets/filters/easylist.txt")
         assumeTrue("EasyList asset not present, skipping smoke test", file.exists())

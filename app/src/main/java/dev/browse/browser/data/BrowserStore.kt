@@ -28,6 +28,50 @@ class BrowserStore(context: Context, private val persistent: Boolean = true) {
     private val _downloads = MutableStateFlow(if (persistent) loadDownloads() else emptyList())
     val downloads: StateFlow<List<DownloadEntry>> = _downloads.asStateFlow()
 
+    // -------------------------------------------------------------- site memory
+
+    /**
+     * Hosts the user asked to see as the desktop site; see [DesktopSites].
+     *
+     * Held here rather than in settings because it is per-host browsing state, not a preference:
+     * it is written while browsing, it belongs with the tabs, and incognito — which has no
+     * persistent store at all — remembers nothing.
+     */
+    private val _desktopSites = MutableStateFlow(
+        if (persistent) DesktopSites.decodeHosts(prefs.getString(KEY_DESKTOP_SITES, null)) else emptySet()
+    )
+    val desktopSites: StateFlow<Set<String>> = _desktopSites.asStateFlow()
+
+    /**
+     * Hosts the user told the save-password prompt never to ask about again.
+     *
+     * Same list shape as [desktopSites]: a small, ordered, bounded set of hosts.
+     */
+    private val _declinedSaveHosts = MutableStateFlow(
+        if (persistent) DesktopSites.decodeHosts(prefs.getString(KEY_SAVE_DECLINED, null)) else emptySet()
+    )
+    val declinedSaveHosts: StateFlow<Set<String>> = _declinedSaveHosts.asStateFlow()
+
+    /** Applies [desktop] to [host] and persists the choice. */
+    fun rememberDesktopSite(host: String?, desktop: Boolean) {
+        val next = DesktopSites.remember(_desktopSites.value, host, desktop)
+        if (next == _desktopSites.value) return
+        _desktopSites.value = next
+        if (persistent) {
+            prefs.edit().putString(KEY_DESKTOP_SITES, DesktopSites.encodeHosts(next)).apply()
+        }
+    }
+
+    /** Stops the save prompt for [host] until the vault's own screen forgets it. */
+    fun declineSaveOn(host: String?) {
+        val next = DesktopSites.remember(_declinedSaveHosts.value, host, true)
+        if (next == _declinedSaveHosts.value) return
+        _declinedSaveHosts.value = next
+        if (persistent) {
+            prefs.edit().putString(KEY_SAVE_DECLINED, DesktopSites.encodeHosts(next)).apply()
+        }
+    }
+
     // ------------------------------------------------------------------- tabs
 
     fun loadTabs(): List<TabRecord> =
@@ -285,6 +329,8 @@ class BrowserStore(context: Context, private val persistent: Boolean = true) {
         const val KEY_HISTORY = "history"
         const val KEY_BOOKMARKS = "bookmarks"
         const val KEY_DOWNLOADS = "downloads"
+        const val KEY_DESKTOP_SITES = "desktop_sites"
+        const val KEY_SAVE_DECLINED = "save_password_declined"
         const val MAX_HISTORY = 1500
         const val MAX_DOWNLOADS = 200
     }

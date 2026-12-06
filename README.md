@@ -139,8 +139,9 @@ cookie rules still apply, which a site-installed PWA would not give you.
 
 AES-256-GCM under a key held by the Android Keystore, so pulling the file off the device
 yields nothing. Exports are encrypted with a passphrase you choose (PBKDF2 + AES-GCM);
-imports read Chrome, Bitwarden and Firefox JSON or CSV. Autofill is opt-in, and a login is
-only offered on the host it was saved for.
+imports read Chrome, Bitwarden and Firefox JSON or CSV. Filling and saving are separate
+opt-ins, a login is only offered on the host it was saved for, and the vault can sit behind
+your screen lock.
 
 </td>
 </tr>
@@ -160,7 +161,27 @@ the bar before it navigates.
 
 Settings → Filter lists downloads today's EasyList, EasyPrivacy and uBlock lists: each one is
 validated, swapped in atomically, and reverts to the bundled snapshot if the fetch or the
-rebuild fails. Refreshing is always your choice.
+rebuild fails. Refresh by hand, or switch on the weekly schedule — the only request the app
+ever makes on its own, and off until you ask for it.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+<strong>Desktop site, remembered per site</strong>
+
+"Request desktop site" is stored with the tab *and* with the host, so the next visit is
+requested as the desktop site from its first byte instead of being corrected after the mobile
+layout has painted. Switching back to mobile forgets the site.
+
+</td>
+<td width="50%" valign="top">
+
+<strong>Video that goes full screen</strong>
+
+HTML5 fullscreen hands the player the window: the video covers the chrome, the system bars step
+aside and the screen stays awake — in the mobile layout and the desktop one alike.
 
 </td>
 </tr>
@@ -264,11 +285,11 @@ flowchart TB
   subgraph UI["Compose UI"]
     A["BrowserScreen<br/>top bar · bottom bar · panels"]
     B["AddressBar · BrowserMenu<br/>TabSwitcher · Settings"]
-    C["LinkMenuSheet · ImageMenuSheet<br/>FindBar · FillPasswordBar"]
+    C["LinkMenuSheet · ImageMenuSheet<br/>FindBar · FillPasswordBar · SavePasswordBar<br/>VaultUnlockGate"]
   end
   subgraph Ctrl["BrowserController"]
     D["tab model + WebView cache"]
-    E["pageTouch · linkTarget · imageTarget<br/>fillOffer · find signals"]
+    E["pageTouch · linkTarget · imageTarget<br/>fillOffer · saveOffer · find signals"]
   end
   subgraph WebLayer["Web layer"]
     F["BrowseWebView<br/>one WebView per tab"]
@@ -276,11 +297,13 @@ flowchart TB
     H["LinkPressBridge<br/>long_press.js"]
     H2["AutofillBridge<br/>autofill.js"]
     M["ImageTransfer<br/>cache + FileProvider"]
+    V["FullscreenVideo<br/>HTML5 fullscreen host"]
   end
   subgraph Flt["Filter"]
     I["FilterLists<br/>two engines, background parse"]
     J["FilterEngine<br/>token bucket + cosmetic index"]
     N["FilterListStore<br/>downloaded lists + meta"]
+    O["FilterRefreshSchedule<br/>weekly WorkManager job"]
   end
   subgraph Store["Data"]
     K["BrowserStore<br/>SharedPreferences JSON"]
@@ -294,6 +317,7 @@ flowchart TB
   G --> I
   I --> J
   I --> N
+  O --> I
   H --> E
   H2 --> E
   E --> C
@@ -307,8 +331,8 @@ flowchart TB
 | `dev.browse.browser` | `MainActivity`, `IncognitoActivity`, `BrowSeApp` — process setup, WebView data directory, window chrome |
 | `dev.browse.browser.ui` | Screens, `BrowserController`, address normaliser, shared M3 building blocks |
 | `dev.browse.browser.ui.theme` | Palette, window/navigation-bar chrome, expressive tokens (`Emphasized`, `ElevationLevels`, `ExpressiveMotion`) |
-| `dev.browse.browser.web` | WebView factory, clients, document-start scripts, the link/autofill bridges, image transfer, download handling, locale override |
-| `dev.browse.browser.filter` | Filter-list parser, URL matcher, cosmetic index, downloaded-list store |
+| `dev.browse.browser.web` | WebView factory, clients, document-start scripts, the link/autofill bridges, the native user-agent identity, the fullscreen video host, image transfer, download handling, locale override |
+| `dev.browse.browser.filter` | Filter-list parser (network and element-hiding exceptions), URL matcher, cosmetic index, downloaded-list store, weekly refresh job |
 | `dev.browse.browser.data` | Settings snapshot, JSON persistence, models, search engines |
 
 ### Threading rules
@@ -385,7 +409,10 @@ flowchart LR
 - **Main documents are never blocked.** A site's own HTML is not an ad, and blocking it
   would leave the user staring at an empty page.
 - **Cosmetic filtering** turns element-hiding selectors into CSS scoped to the page, so
-  leftover ad frames collapse instead of showing as blank boxes.
+  leftover ad frames collapse instead of showing as blank boxes. `$generichide`, `$elemhide` and
+  `$specifichide` exceptions are honoured: a site that asks not to be touched keeps its own
+  menus instead of losing them to a generic `.something` selector — YouTube does exactly that,
+  which is why its dropdowns used to vanish.
 - **Do Not Track and Global Privacy Control** are injected at document start as advisory
   signals. They describe the user's choice truthfully instead of masking anything.
 - **HTTPS first:** typed hosts default to `https://`; `httpsOnly` upgrades rather than
@@ -395,9 +422,9 @@ flowchart LR
   captive portal's error page can never be parsed into "no rules". Each list falls back to the
   bundled copy on its own, so one bad download costs one list.
 
-### Autofill, and why it is shaped that way
+### Autofill, saving, and why they are shaped that way
 
-The vault is the only place in the app where secrets travel outward, so the path is one-way and
+The vault is the only place in the app where secrets travel, so each direction is explicit and
 checked twice:
 
 | Step | Direction | What crosses |
@@ -405,10 +432,22 @@ checked twice:
 | Page reports a login form or a focused password box | page → app | one boolean, no values |
 | App looks up matching credentials | in-process | nothing; the origin rule is `LoginOrigin` |
 | You tap **Fill** | app → page | the single entry you picked, as a string literal |
+| Page reports the login it just submitted | page → app | that username and password, capped at 1 KB |
+| You tap **Save** or **Never** | app → vault | the entry, or the host on the never list |
 
 The origin is re-checked at the moment of filling, because a redirect between the offer and the
 tap could have moved the tab somewhere else. Filling is an evaluated script, not a
 `@JavascriptInterface` method, so a page cannot call it with arguments of its choosing.
+
+Saving is the one path that carries values *out* of a page, so it is fenced in: off by default,
+`https` only (a password typed into a page in the clear is already exposed, and keeping it would
+make BrowSe the place it leaked from), skipped when the vault already holds that login with the
+same password — which is what stops a fill-then-submit from asking on every sign-in — and silent
+for a host you answered **Never** for. The rules are pure and unit-tested (`SaveProposalTest`).
+
+Opening the vault can require the device's own unlock (`VaultLock`, also unit-tested): the
+biometric prompt where the phone has a sensor and a screen lock, the keyguard's credential screen
+otherwise, and nothing at all when the device has no screen lock to ask for.
 
 ---
 
@@ -508,7 +547,7 @@ Pure-JVM JUnit 4 tests — no Robolectric, no device required:
 | --- | --- |
 | `AddressInputTest` | Hosts get `https://`, scheme upgrades, dot-only input searched, internal schemes pass through, blank input loads nothing |
 | `FilterEngineTest` | Anchors, exceptions vs. `$important`, third-party and `$domain` options (incl. negated), resource types, wildcards and regexes, malformed lines, token lookup in query strings |
-| `CosmeticFilterTest` | Generic selectors, negation and global exceptions, scriptlets skipped, real EasyList/EasyPrivacy entries |
+| `CosmeticFilterTest` | Generic selectors, negation and global exceptions, `$generichide` / `$elemhide` / `$specifichide` element-hiding exceptions (including the real `@@\|\|www.youtube.com^$generichide`), scriptlets skipped, real EasyList/EasyPrivacy entries |
 | `BrowserLocaleTest` | Language-tag resolution for `Accept-Language` |
 | `DocumentUrlTrackerTest` | Which document a subresource is attributed to |
 | `FingerprintProfileTest` | Seed determinism and UA / client-hint consistency |
@@ -516,6 +555,10 @@ Pure-JVM JUnit 4 tests — no Robolectric, no device required:
 | `TabCodecTest` | Persisted tab schema: the desktop-site flag survives a round trip, a record written before it existed reads as mobile, an unreadable row costs one tab instead of the list |
 | `LoginOriginTest` | Autofill scope: apex/subdomain matching in one direction only, `www` equivalence, no downgrade to `http`, bare hosts read as `https`, unsupported schemes rejected |
 | `FilterListStoreTest` | Which copy of a list is read, atomic replacement, short bodies and HTML error pages refused, interrupted `.part` downloads ignored, corrupt metadata tolerated, `clear()` back to bundled |
+| `DesktopSitesTest` | Per-site desktop memory: the host of a URL (lower-case, no `www`), only the desktop choice stored so an unlisted host inherits, most-recent-first and bounded, a damaged preference reads as empty |
+| `NativeUserAgentTest` | WebView's own identity parsed back out of its user agent — the full and the reduced Android 10+ forms, desktop recognised as not mobile, Chromium-shaped brands, non-browser strings rejected |
+| `SaveProposalTest` | When the save prompt is worth showing: the opt-in, `https` only, no duplicate of a stored pair, `Never` per host, username-less logins, a changed password marked as an update |
+| `VaultLockTest` | Which unlock the gate can ask for: off, biometric on a secured device, screen-lock fallback, and no screen lock meaning no gate |
 
 ### Instrumented tests
 
@@ -530,6 +573,7 @@ The UI and the WebView-backed tab model need a device:
 | `TabSwitcherScreenTest` | Tabs counted and listed, addresses shown as hosts, tapping a card selects that tab, start-page tabs named as such, close/new-tab wired to the right ids |
 | `BrowserControllerTabTest` | New tabs counted and activated, selection keeps each tab's address, closing the last tab leaves a start page, and the desktop-site flag is written with the tab and restored from it |
 | `FillPasswordBarTest` | One login fills straight away, several open the picker, dismissing fills nothing |
+| `SavePasswordBarTest` | The save prompt names the site and the username, Save and Never are separate answers, an update says it replaces the stored password, dismissing decides nothing |
 
 ---
 
@@ -545,7 +589,7 @@ BrowSe/
 │       │   │   ├── MainActivity.kt      tabbed browser (plus IncognitoActivity, WebAppActivity)
 │       │   │   ├── data/                settings, JSON store, models, search engines
 │       │   │   │   └── vault/           password store, export envelope, import parsers, origin rule
-│       │   │   ├── filter/              list parser, matcher, cosmetic index, refresh store
+│       │   │   ├── filter/              list parser, matcher, cosmetic index, refresh store, weekly job
 │       │   │   ├── ui/                  Compose screens, BrowserController, shared M3 blocks
 │       │   │   │   └── theme/           palette, window chrome, expressive tokens
 │       │   │   └── web/                 WebView factory, clients, bridges, image transfer, downloads
@@ -569,7 +613,7 @@ tooling.
 | --- | --- |
 | **General** | Search engine (Google, DuckDuckGo, Startpage, Brave, Bing, Ecosia), restore tabs on launch, show full URL, site language |
 | **Appearance** | Theme (system / light / dark), dynamic colour, start-page style, greeting name, shortcuts and frequently-visited toggles, custom shortcuts |
-| **Privacy & security** | Block ads, block trackers, cosmetic filtering, block third-party cookies, HTTPS only, Do Not Track, safe browsing, passwords (encrypted vault with import/export), fill saved passwords, filter lists (refresh / restore bundled), JavaScript |
+| **Privacy & security** | Block ads, block trackers, cosmetic filtering, block third-party cookies, HTTPS only, Do Not Track, safe browsing, passwords (encrypted vault with import/export), fill saved passwords, offer to save passwords, unlock with your screen lock, filter lists (refresh / restore bundled / weekly schedule), JavaScript |
 | **Fingerprint** | Off / random / custom, device profile, seed, and per-surface toggles for canvas, audio, WebGL and screen |
 | **Data** | Save browsing data, clear on exit, clear history, clear bookmarks |
 
@@ -580,40 +624,46 @@ off — while staying compatible with ordinary sites.
 
 ## Known limits and roadmap
 
-- **Filter lists are refreshed by hand.** Settings → Filter lists downloads the current text of
-  each list, but nothing happens on its own: the app makes no outbound request you did not ask
-  for. Refreshed copies live in app storage and revert to the bundled snapshot on demand.
+- **The weekly refresh is the app's only unprompted request.** It is off until you turn it on,
+  waits for a network, and downloads the same four lists the manual refresh does — handing them
+  through the same validation. Turning the switch off cancels the job.
 - **Fingerprint spoofing is best-effort.** It keeps the obvious surfaces consistent
   (UA, client hints, screen, DPR, WebGL, canvas, audio); it is not a hardened
   anti-detect browser and does not try to defeat every statistical heuristic.
+- **Switching back to mobile now rewrites the client hints.** `setUserAgentMetadata` has no
+  "unset", so BrowSe rebuilds the mobile identity from WebView's own user agent instead of
+  leaving the desktop hints installed. The model in those hints comes from the UA token, which
+  Android truncates to `K` on recent versions — consistent with the UA, not byte-identical to
+  Chromium's private defaults.
 - **No sync, extensions, reader mode or PDF export.** The goal is a small browser that
   is fully understandable, not a Chromium feature clone.
-- **Autofill fills, it does not save.** A login is only offered on the host it was saved for,
-  matched on-device through `LoginOrigin`; adding or changing one happens in Settings → Passwords.
-  There is no "save this password?" prompt yet, and no cross-device sync.
-- **The vault opens with the app.** It is encrypted against extraction from the device, not
-  against someone using the unlocked phone: there is no master passphrase or biometric gate.
-  The flip side of a keystore-held key is that a keystore reset — a factory reset, or restoring
-  the file onto a device that never had the key — makes an existing vault file unreadable, so
-  keep an encrypted export somewhere safe.
+- **The save prompt is a heuristic.** It fires on a form submit, or on a press of a submit
+  control for the login forms that post through script, and only on `https`. A site that submits
+  through an unusual control can go unnoticed, and nothing is ever saved without your answer.
+  Adding or changing a login by hand is still in Settings → Passwords.
+- **The vault gate is the device's own screen lock.** BrowSe asks the platform to confirm it is
+  you — fingerprint or face where there is a sensor, the PIN or pattern behind it otherwise — and
+  composes nothing until that succeeds. It is not a second passphrase: whoever knows the phone's
+  PIN can open the vault, exactly as they can unlock the phone. The keystore caveat holds too: a
+  factory reset, or restoring the vault file onto a device that never had the key, makes it
+  unreadable, so keep an encrypted export somewhere safe.
 - **Add to home screen depends on the launcher.** Pinned shortcuts are a platform facility a
   few launchers omit; BrowSe reports that instead of failing silently. A pinned web app shares
   the browser's cookies and history by design — it is the same session, not a second one.
-- **The desktop-site choice is remembered per tab, not per site.** A tab comes back in the mode
-  it was left in, but a new tab on the same host starts on the mobile site; per-host memory is
-  next.
-- **One identity leak is still open.** Switching a tab from desktop back to mobile while
-  fingerprint spoofing is off leaves the desktop `Sec-CH-UA-Mobile` client hint in place until
-  the tab is recreated. The user agent is already correct; clearing the hints costs a WebView
-  rebuild, which is why it is a separate change.
+- **Desktop-site memory stores only the desktop choice.** A host you switched back to mobile is
+  forgotten rather than remembered as mobile, so following a link from a remembered site to a
+  fresh one keeps the tab's current mode instead of guessing. A server-side redirect to another
+  host still gets one extra request, because the document was already asked for under the old
+  identity.
 - **Image actions need a real URL.** `data:` and `blob:` images can be viewed but not copied,
-  shared or downloaded — there is no address to fetch them by.
-- **Instrumented tests are new and run on hardware.** `connectedDebugAndroidTest` covers the tab
-  model, the tab switcher and the autofill bar; everything else is still verified by build and
-  manual QA.
+  shared or downloaded — there is no address to fetch them by. Full-screen video only covers
+  pages that implement HTML5 fullscreen; a site that installs its own player overlay keeps
+  whatever it draws.
+- **Instrumented tests run on hardware.** `connectedDebugAndroidTest` covers the tab model, the
+  tab switcher and both password bars; the rest of the UI is verified by build and manual QA.
 
-Planned next: per-site desktop memory, clearing client hints on a mode switch back to mobile, a
-save-password prompt on form submit, and a scheduled (opt-in) filter refresh.
+Planned next: `data:` and `blob:` image actions, and a closer look at form fills that never fire
+a submit event.
 
 ---
 

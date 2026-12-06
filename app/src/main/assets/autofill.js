@@ -1,16 +1,18 @@
 /*
- * Login-form detection and filling for the password vault.
+ * Login-form detection, filling and submit reporting for the password vault.
  *
- * Two directions, deliberately asymmetric:
+ * The three directions are deliberately asymmetric:
  *
- *  - Upwards, the script only ever tells the app "a login form is here" or "the password field
- *    was focused". No value, no form content, no URL: the app decides on its own whether the
- *    vault has a login for the page it is showing.
+ *  - Upwards, the script reports "a login form is here", "the password field was focused", and
+ *    "this pair was just submitted". The first two carry nothing; the third carries exactly the
+ *    username and password the user typed into the page's own form.
  *  - Downwards, nothing happens until the user taps "Fill" in BrowSe's own bar. The app then
  *    calls window.__browseAutofillFill(username, password) with the single entry the user
  *    picked. A page cannot reach that function with values of its choosing: it takes arguments
  *    the app supplies, and a page calling it can only fill its own form with the same values it
  *    already knows.
+ *  - Saving is decided in the app, not here: this script never stores anything, and a submission
+ *    is only offered to the user as a question.
  *
  * Values are set through the native setter and followed by `input` and `change` events, because
  * frameworks (React, Vue, older jQuery validators) read the DOM through their own listeners and
@@ -100,6 +102,61 @@
       return false;
     }
   };
+
+  // ----------------------------------------------------------------- saving
+  //
+  // Saving is the one direction in which values travel from the page to the app, so it is tied to
+  // the single moment the user has already handed them to the site: the submit. Only the pair in
+  // the form is reported — no other field, no page content — and the app decides whether it wants
+  // it at all and still asks before keeping anything.
+
+  var lastSubmitted = '';
+
+  function submittedPayload() {
+    var fields = passwordFields();
+    if (!fields.length) return null;
+    var target = fields[0];
+    if (!target.value) return null;
+    var user = usernameField(target);
+    return {
+      username: user && user.value ? user.value : '',
+      password: target.value
+    };
+  }
+
+  function reportSubmitted() {
+    var payload = submittedPayload();
+    if (!payload) return;
+    // One report per distinct pair: a page can dispatch `submit` more than once for one press.
+    var key = payload.username + '\u0000' + payload.password;
+    if (key === lastSubmitted) return;
+    lastSubmitted = key;
+    try {
+      window.BrowseAutofill.credentialsSubmitted(payload.username, payload.password);
+    } catch (error) {
+      lastSubmitted = '';
+    }
+  }
+
+  // Capture phase, on the document: the page's own handler runs later and may stop propagation
+  // or submit through fetch, both of which a bubbling listener would miss.
+  document.addEventListener('submit', reportSubmitted, true);
+
+  // A login form that submits through script — React's onSubmit with fetch, a plain click
+  // handler — never fires `submit`, and its button is the only signal there is. Reported on the
+  // press itself, while the boxes still hold the values.
+  document.addEventListener('click', function (event) {
+    var node = event.target;
+    while (node && node !== document) {
+      var name = (node.tagName || '').toLowerCase();
+      var type = name === 'button' || name === 'input' ? (node.type || '').toLowerCase() : '';
+      if (type === 'submit' || (name === 'input' && (type === '' || type === 'image'))) {
+        reportSubmitted();
+        return;
+      }
+      node = node.parentNode;
+    }
+  }, true);
 
   // Focusing the password box is the moment the user is asking for the login, so it re-offers
   // the bar even after it was dismissed.

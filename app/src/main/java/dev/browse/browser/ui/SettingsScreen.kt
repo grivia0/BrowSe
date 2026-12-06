@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.browse.browser.BuildConfig
@@ -53,7 +54,9 @@ import dev.browse.browser.data.SearchEngines
 import dev.browse.browser.data.SettingsRepository
 import dev.browse.browser.data.Shortcut
 import dev.browse.browser.data.ThemeMode
+import dev.browse.browser.data.vault.VaultLock
 import dev.browse.browser.filter.FilterRefresh
+import dev.browse.browser.filter.FilterRefreshSchedule
 import dev.browse.browser.filter.FilterSources
 import dev.browse.browser.filter.FilterStatus
 import dev.browse.browser.ui.theme.Emphasized
@@ -133,6 +136,12 @@ fun SettingsScreen(
 ) {
     var dialog by remember { mutableStateOf<SettingsDialog?>(null) }
     var shortcutDraft by remember { mutableStateOf(Shortcut("", "")) }
+    val context = LocalContext.current
+    // What the vault gate can actually ask for on this device; the switch is meaningless when
+    // there is no screen lock to confirm.
+    val vaultGate = remember(context) {
+        VaultLock.method(true, hasBiometricReader(context), deviceIsSecure(context))
+    }
 
     PanelScaffold(title = "Settings", onBack = onBack) { padding ->
         Column(
@@ -323,6 +332,27 @@ fun SettingsScreen(
                             "was saved for is ever offered.",
                         checked = settings.autofillPasswords,
                         onCheckedChange = { repo.update { s -> s.copy(autofillPasswords = it) } },
+                    )
+                    SettingSwitch(
+                        title = "Offer to save passwords",
+                        description = "Ask before keeping the login a page just submitted. " +
+                            "Only on https, and never again for a site you answered Never for.",
+                        checked = settings.savePasswordPrompts,
+                        onCheckedChange = { repo.update { s -> s.copy(savePasswordPrompts = it) } },
+                    )
+                    SettingSwitch(
+                        title = "Unlock with your screen lock",
+                        description = when (vaultGate) {
+                            VaultLock.Method.BIOMETRIC ->
+                                "Fingerprint or face before your saved logins open"
+                            VaultLock.Method.DEVICE_CREDENTIAL ->
+                                "Confirm your PIN or pattern before your saved logins open"
+                            VaultLock.Method.NONE ->
+                                "Set a screen lock on this device first"
+                        },
+                        checked = settings.biometricVault,
+                        enabled = vaultGate != VaultLock.Method.NONE,
+                        onCheckedChange = { repo.update { s -> s.copy(biometricVault = it) } },
                     )
                 }
                 SettingSwitch(
@@ -560,8 +590,14 @@ fun SettingsScreen(
         SettingsDialog.FILTERS -> FilterListsDialog(
             status = filterStatus,
             refresh = filterRefresh,
+            scheduledRefresh = settings.scheduledFilterRefresh,
             onRefresh = onRefreshFilters,
             onRestore = onRestoreFilters,
+            onScheduledRefreshChange = { enabled ->
+                repo.update { s -> s.copy(scheduledFilterRefresh = enabled) }
+                // The job follows the switch here, the same way it follows it at start-up.
+                FilterRefreshSchedule.sync(context, enabled)
+            },
             onDismiss = { dialog = null },
         )
 
@@ -653,8 +689,10 @@ private fun ShortcutDialog(initial: Shortcut, onDismiss: () -> Unit, onSave: (Sh
 private fun FilterListsDialog(
     status: FilterStatus,
     refresh: FilterRefresh,
+    scheduledRefresh: Boolean,
     onRefresh: () -> Unit,
     onRestore: () -> Unit,
+    onScheduledRefreshChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -696,6 +734,14 @@ private fun FilterListsDialog(
                         "requests are still decided on this device.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SettingSwitch(
+                    title = "Update automatically",
+                    description = "Pull the lists every " +
+                        "${FilterRefreshSchedule.INTERVAL_DAYS} days, when a network is " +
+                        "available. This is the only request BrowSe makes on its own.",
+                    checked = scheduledRefresh,
+                    onCheckedChange = onScheduledRefreshChange,
                 )
             }
         },

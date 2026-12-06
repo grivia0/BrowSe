@@ -8,6 +8,7 @@ import dev.browse.browser.data.BrowserStore
 import dev.browse.browser.data.SettingsRepository
 import dev.browse.browser.data.vault.PasswordVault
 import dev.browse.browser.filter.FilterLists
+import dev.browse.browser.filter.FilterRefreshSchedule
 import dev.browse.browser.web.BrowserLocale
 
 /**
@@ -58,5 +59,10 @@ class BrowSeApp : Application() {
         store = BrowserStore(this, persistent = !isIncognitoProcess)
         if (!isIncognitoProcess) vault = PasswordVault(this)
         FilterLists.init(this)
+        if (!isIncognitoProcess) {
+            // The schedule follows the setting: enqueued when it is on, cancelled when it is off.
+            // Done at every start so a job cannot outlive the switch that created it.
+            FilterRefreshSchedule.sync(this, settings.current.scheduledFilterRefresh)
+        }
     }
 }

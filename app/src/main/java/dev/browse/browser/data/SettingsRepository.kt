@@ -88,6 +88,9 @@ class SettingsRepository(context: Context) {
             safeBrowsing = prefs.getBoolean(KEY_SAFE_BROWSING, d.safeBrowsing),
             javaScriptEnabled = prefs.getBoolean(KEY_JAVASCRIPT, d.javaScriptEnabled),
             autofillPasswords = prefs.getBoolean(KEY_AUTOFILL, d.autofillPasswords),
+            savePasswordPrompts = prefs.getBoolean(KEY_SAVE_PASSWORD, d.savePasswordPrompts),
+            biometricVault = prefs.getBoolean(KEY_BIOMETRIC, d.biometricVault),
+            scheduledFilterRefresh = prefs.getBoolean(KEY_FILTER_SCHEDULE, d.scheduledFilterRefresh),
             saveBrowsingData = prefs.getBoolean(KEY_SAVE_DATA, d.saveBrowsingData),
             clearOnExit = prefs.getBoolean(KEY_CLEAR_EXIT, d.clearOnExit),
             fingerprintMode = enumOr(prefs.getString(KEY_FP_MODE, null), d.fingerprintMode),
@@ -122,6 +125,9 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_SAFE_BROWSING, s.safeBrowsing)
             .putBoolean(KEY_JAVASCRIPT, s.javaScriptEnabled)
             .putBoolean(KEY_AUTOFILL, s.autofillPasswords)
+            .putBoolean(KEY_SAVE_PASSWORD, s.savePasswordPrompts)
+            .putBoolean(KEY_BIOMETRIC, s.biometricVault)
+            .putBoolean(KEY_FILTER_SCHEDULE, s.scheduledFilterRefresh)
             .putBoolean(KEY_SAVE_DATA, s.saveBrowsingData)
             .putBoolean(KEY_CLEAR_EXIT, s.clearOnExit)
             .putString(KEY_FP_MODE, s.fingerprintMode.name)
@@ -180,6 +186,9 @@ class SettingsRepository(context: Context) {
         const val KEY_SAFE_BROWSING = "privacy.safe_browsing"
         const val KEY_JAVASCRIPT = "privacy.javascript"
         const val KEY_AUTOFILL = "privacy.autofill_passwords"
+        const val KEY_SAVE_PASSWORD = "privacy.save_password_prompts"
+        const val KEY_BIOMETRIC = "privacy.biometric_vault"
+        const val KEY_FILTER_SCHEDULE = "privacy.filter_schedule"
         const val KEY_SAVE_DATA = "data.save"
         const val KEY_CLEAR_EXIT = "data.clear_on_exit"
         const val KEY_FP_MODE = "fingerprint.mode"

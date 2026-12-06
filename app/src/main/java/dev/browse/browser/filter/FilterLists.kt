@@ -2,6 +2,7 @@ package dev.browse.browser.filter
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -163,18 +164,34 @@ object FilterLists {
      */
     fun requestRefresh(context: Context) {
         val application = context.applicationContext
+        scope.launch { refreshNow(application) }
+    }
+
+    /**
+     * One refresh attempt, suspending until it is over.
+     *
+     * The settings dialog uses the fire-and-forget [requestRefresh] and watches [refresh]; the
+     * scheduled worker needs the result, because a worker has to answer WorkManager with success
+     * or retry.
+     */
+    suspend fun refreshNow(context: Context): FilterRefresh {
+        val application = context.applicationContext
         synchronized(lock) {
-            if (_refresh.value.running) return
+            if (_refresh.value.running) return _refresh.value
             _refresh.value = FilterRefresh(running = true)
         }
-        scope.launch {
-            runCatching { refresh(application) }.onFailure { error ->
-                Log.w(TAG, "The filter refresh stopped unexpectedly", error)
-                _refresh.value = FilterRefresh(
-                    finishedAt = System.currentTimeMillis(),
-                    error = "The refresh stopped unexpectedly. The previous rules are still active.",
-                )
-            }
+        return try {
+            refresh(application)
+            _refresh.value
+        } catch (error: Exception) {
+            // Cancellation is WorkManager stopping the job (battery saver, a new schedule), not a
+            // failed refresh: let it through so the worker reports the truth.
+            if (error is CancellationException) throw error
+            Log.w(TAG, "The filter refresh stopped unexpectedly", error)
+            FilterRefresh(
+                finishedAt = System.currentTimeMillis(),
+                error = "The refresh stopped unexpectedly. The previous rules are still active.",
+            ).also { _refresh.value = it }
         }
     }
 

@@ -154,6 +154,7 @@ fun BrowserScreen(
     val linkTarget by controller.linkTarget.collectAsState()
     val imageTarget by controller.imageTarget.collectAsState()
     val fillOffer by controller.fillOffer.collectAsState()
+    val saveOffer by controller.saveOffer.collectAsState()
     val find by controller.find.collectAsState()
 
     var panel by remember { mutableStateOf<Panel?>(null) }
@@ -319,6 +320,14 @@ fun BrowserScreen(
                 },
                 bottomBar = {
                     Column {
+                        saveOffer?.let { proposal ->
+                            SavePasswordBar(
+                                proposal = proposal,
+                                onSave = controller::saveOfferedPassword,
+                                onNever = controller::declinePasswordSave,
+                                onDismiss = controller::dismissSaveOffer,
+                            )
+                        }
                         fillOffer?.let { offer ->
                             FillPasswordBar(
                                 offer = offer,
@@ -452,7 +461,14 @@ fun BrowserScreen(
                 )
 
                 Panel.PASSWORDS -> vault?.let { store ->
-                    PasswordScreen(vault = store, onBack = { panel = null })
+                    // The gate composes the vault only after the device unlock succeeds, and
+                    // forgets it when the panel closes, so every visit asks again.
+                    VaultUnlockGate(
+                        enabled = settings.biometricVault,
+                        onCancel = { panel = null },
+                    ) {
+                        PasswordScreen(vault = store, onBack = { panel = null })
+                    }
                 }
 
                 null -> Unit

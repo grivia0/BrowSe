@@ -78,6 +78,26 @@ data class AppSettings(
      * is a surprise in a browser whose pitch is not surprising them.
      */
     val autofillPasswords: Boolean = false,
+    /**
+     * Offer to save a login the page just submitted.
+     *
+     * Also off by default, and separate from [autofillPasswords]: reading the vault and writing
+     * to it are different levels of involvement, and a browser that starts collecting logins
+     * without being told to is not the one this app is trying to be.
+     */
+    val savePasswordPrompts: Boolean = false,
+    /**
+     * Require the device's own unlock — fingerprint, face, or the PIN behind them — before the
+     * password vault opens. Off by default, like every other vault gate here.
+     */
+    val biometricVault: Boolean = false,
+    /**
+     * Download the filter lists on a weekly schedule instead of only when asked.
+     *
+     * The one setting that lets BrowSe make a request on its own, so it is off until the user
+     * turns it on, and the dialog that offers it says what it fetches.
+     */
+    val scheduledFilterRefresh: Boolean = false,
 
     // Data
     val saveBrowsingData: Boolean = true,

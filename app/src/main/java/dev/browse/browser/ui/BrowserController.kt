@@ -1,5 +1,6 @@
 package dev.browse.browser.ui
 
+import android.app.Activity
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
@@ -8,6 +9,7 @@ import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
 import android.os.Message
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -17,6 +19,7 @@ import dev.browse.browser.data.AppSettings
 import dev.browse.browser.data.BookmarkEntry
 import dev.browse.browser.data.BrowserStore
 import dev.browse.browser.data.BrowserUi
+import dev.browse.browser.data.DesktopSites
 import dev.browse.browser.data.DownloadEntry
 import dev.browse.browser.data.HistoryEntry
 import dev.browse.browser.data.PageError
@@ -29,11 +32,14 @@ import dev.browse.browser.data.TabUi
 import dev.browse.browser.data.vault.Credential
 import dev.browse.browser.data.vault.LoginOrigin
 import dev.browse.browser.data.vault.PasswordVault
+import dev.browse.browser.data.vault.SaveProposal
+import dev.browse.browser.data.vault.SaveProposalRules
 import dev.browse.browser.filter.FilterLists
 import dev.browse.browser.web.BrowseClient
 import dev.browse.browser.web.BrowseWebView
 import dev.browse.browser.web.BrowserLocale
 import dev.browse.browser.web.Downloads
+import dev.browse.browser.web.FullscreenVideo
 import dev.browse.browser.web.ImageTransfer
 import dev.browse.browser.web.PageHost
 import kotlinx.coroutines.CoroutineScope
@@ -128,6 +134,14 @@ class BrowserController(
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    /**
+     * Full-screen video, when the controller runs inside an activity.
+     *
+     * HTML5 fullscreen hands the embedder a view to put on screen; the null case is a controller
+     * built without a window (a test), where the request is simply declined.
+     */
+    private val fullscreen: FullscreenVideo? = (context as? Activity)?.let { FullscreenVideo(it) }
+
     private val _ui = MutableStateFlow(BrowserUi())
     val ui: StateFlow<BrowserUi> = _ui.asStateFlow()
 
@@ -155,6 +169,16 @@ class BrowserController(
     /** Saved logins the current page may be filled with, or null while nothing is offered. */
     private val _fillOffer = MutableStateFlow<FillOffer?>(null)
     val fillOffer: StateFlow<FillOffer?> = _fillOffer.asStateFlow()
+
+    /**
+     * A login the page just submitted, waiting for the user to keep it.
+     *
+     * Held here rather than in the page for the same reason as [fillOffer]: the values came from
+     * the page, but what happens to them is the app's decision, and the bar has to disappear the
+     * moment the document they came from does.
+     */
+    private val _saveOffer = MutableStateFlow<SaveProposal?>(null)
+    val saveOffer: StateFlow<SaveProposal?> = _saveOffer.asStateFlow()
 
     /**
      * Emits for each touch that lands on a page.
@@ -189,6 +213,7 @@ class BrowserController(
     private var appliedSignature: String = settingsRepo.current.fingerprintSignature()
     private var appliedLanguage: String = settingsRepo.current.webLanguage
     private var appliedAutofill: Boolean = settingsRepo.current.autofillPasswords
+    private var appliedSavePassword: Boolean = settingsRepo.current.savePasswordPrompts
 
     private val chromeClient = object : WebChromeClient() {
         override fun onProgressChanged(view: WebView, newProgress: Int) {
@@ -224,6 +249,23 @@ class BrowserController(
 
         override fun onCloseWindow(window: WebView) {
             idOf(window)?.let { closeTab(it) }
+        }
+
+        /**
+         * HTML5 video fullscreen. The page has already built the view; the browser only has to
+         * show it, which is what [FullscreenVideo] does.
+         */
+        override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+            val host = fullscreen ?: run {
+                callback.onCustomViewHidden()
+                return
+            }
+            host.show(view, callback)
+        }
+
+        override fun onHideCustomView() {
+            // The page ended fullscreen itself, so it does not need the callback back.
+            fullscreen?.hide(notifyPage = false)
         }
 
         override fun onShowFileChooser(
@@ -278,6 +320,8 @@ class BrowserController(
 
     fun dispose() {
         scope.cancel()
+        // Leaving a page's video on top of a finished activity would outlive the window.
+        fullscreen?.hide(notifyPage = true)
         (views.values + retired).forEach { view ->
             (view.parent as? ViewGroup)?.removeView(view)
             runCatching { view.destroy() }
@@ -303,9 +347,12 @@ class BrowserController(
 
     fun selectTab(tabId: String) {
         if (_ui.value.activeTabId == tabId) return
+        // Fullscreen belongs to the page that started it; another tab cannot inherit it.
+        fullscreen?.hide(notifyPage = true)
         _linkTarget.value = null
         _imageTarget.value = null
         _fillOffer.value = null
+        _saveOffer.value = null
         // The highlights belong to the view that was on screen; carry none of it to the new tab.
         endFind()
         val now = System.currentTimeMillis()
@@ -319,6 +366,7 @@ class BrowserController(
     }
 
     fun closeTab(tabId: String) {
+        fullscreen?.hide(notifyPage = true)
         val closing = views.remove(tabId)
         freshResponseTabs -= tabId
 
@@ -367,6 +415,12 @@ class BrowserController(
      * desktop site" / "Request mobile site") flips on the same frame — and because the record is
      * persisted, a tab that was left in desktop mode comes back in desktop mode instead of
      * starting every launch as mobile and letting the site renegotiate its layout.
+     *
+     * The choice is also remembered for the host it was made on (see [DesktopSites]), which is
+     * what makes it survive the tab: the next visit to that site — in another tab, or after a
+     * restart — is requested as the desktop site from the first byte, without the round trip
+     * through the mobile layout. Switching back to mobile forgets the host, so the site starts
+     * over from the default rather than being stuck in desktop mode for good.
      */
     fun toggleDesktopMode() {
         val tabId = _ui.value.activeTabId ?: return
@@ -374,6 +428,10 @@ class BrowserController(
         val enabled = !isDesktopMode()
         updateTab(tabId) { it.copy(record = it.record.copy(desktop = enabled)) }
         persistTabs()
+        if (!incognito) {
+            val url = view.url ?: _ui.value.activeTab?.page?.url
+            store.rememberDesktopSite(DesktopSites.hostOf(url), enabled)
+        }
         BrowseWebView.applyUserAgent(context, view, settingsRepo.current, enabled)
         // Ask the network for the switched mode's document instead of accepting the one cached
         // under the other mode; see [freshResponseTabs].
@@ -407,7 +465,13 @@ class BrowserController(
             )
         }
         val view = views[tabId]
-        if (view != null) view.loadUrl(url) else createView(tabId)
+        if (view != null) {
+            // A site the user asked for in desktop mode opens that way from the address bar too.
+            applyRememberedDesktop(tabId, url)
+            view.loadUrl(url)
+        } else {
+            createView(tabId)
+        }
         persistTabs()
     }
 
@@ -611,6 +675,72 @@ class BrowserController(
         _fillOffer.value = null
     }
 
+    // ------------------------------------------------------------------ saving
+
+    /**
+     * Called from the page when a login form is submitted.
+     *
+     * The page hands over the pair; nothing is kept unless the user says so, and the rules that
+     * decide whether the question is even worth asking live in [SaveProposalRules].
+     */
+    fun onCredentialsSubmitted(tabId: String, username: String, password: String) {
+        if (tabId != _ui.value.activeTabId) return
+        if (incognito) return
+        val vaultStore = vault ?: return
+        val url = views[tabId]?.url ?: _ui.value.activeTab?.page?.url
+        val proposal = SaveProposalRules.decide(
+            pageUrl = url,
+            username = username,
+            password = password,
+            enabled = settingsRepo.current.savePasswordPrompts,
+            existing = vaultStore.entries.value,
+            declinedHosts = store.declinedSaveHosts.value,
+        ) ?: return
+        _saveOffer.value = proposal
+    }
+
+    /**
+     * Writes the offered login into the vault.
+     *
+     * An existing login for the same site and username is updated in place, so a changed
+     * password replaces the old one instead of adding a second entry that would fill the same
+     * form twice. The URL stored is the page's origin rather than its full address: the login
+     * belongs to `https://example.com`, not to the sign-in page's query string.
+     */
+    fun saveOfferedPassword() {
+        val offer = _saveOffer.value ?: return
+        _saveOffer.value = null
+        val vaultStore = vault ?: return
+        if (incognito) return
+        val existing = vaultStore.entries.value.firstOrNull { entry ->
+            entry.isUsable && entry.username == offer.username &&
+                LoginOrigin.matches(offer.origin, entry.url)
+        }
+        val credential = existing?.copy(
+            password = offer.password,
+            url = offer.origin,
+            updatedAt = System.currentTimeMillis(),
+        ) ?: Credential(
+            id = UUID.randomUUID().toString(),
+            title = offer.host,
+            username = offer.username,
+            password = offer.password,
+            url = offer.origin,
+        )
+        vaultStore.upsert(credential)
+    }
+
+    /** "Never for this site": remembered, so the prompt cannot nag on every sign-in. */
+    fun declinePasswordSave() {
+        val offer = _saveOffer.value ?: return
+        _saveOffer.value = null
+        store.declineSaveOn(offer.host)
+    }
+
+    fun dismissSaveOffer() {
+        _saveOffer.value = null
+    }
+
     // ---------------------------------------------------------------- WebViews
 
     /** Called from the AndroidView factory; reuses the tab's WebView across recompositions. */
@@ -651,6 +781,9 @@ class BrowserController(
             onLinkLongPress = { url, text -> onLinkLongPressed(tabId, url, text) },
             onImageLongPress = { src, link, alt -> onImageLongPressed(tabId, src, link, alt) },
             onLoginFieldDetected = { onLoginFieldDetected(tabId) },
+            onCredentialsSubmitted = { username, password ->
+                onCredentialsSubmitted(tabId, username, password)
+            },
             onPageTouch = { _pageTouch.tryEmit(Unit) },
         )
         // Only the tab on screen owns the counter: a background tab finishing a load must not
@@ -693,6 +826,28 @@ class BrowserController(
 
     override fun currentSettings(): AppSettings = settingsRepo.current
 
+    override fun onNavigationIntent(tabId: String, url: String) {
+        applyRememberedDesktop(tabId, url)
+    }
+
+    /**
+     * Applies the remembered desktop choice for [url]'s host to [tabId]; true when it changed.
+     *
+     * Only the "desktop" choice is remembered, so a host with no entry inherits whatever the tab
+     * is already showing — following a link inside one site keeps the mode you chose for it, and
+     * a link to a different site starts from that site's own default.
+     */
+    private fun applyRememberedDesktop(tabId: String, url: String): Boolean {
+        if (incognito) return false
+        val host = DesktopSites.hostOf(url) ?: return false
+        if (!store.desktopSites.value.contains(host)) return false
+        val record = _ui.value.tabs.firstOrNull { it.record.id == tabId }?.record ?: return false
+        if (record.desktop) return false
+        updateTab(tabId) { it.copy(record = it.record.copy(desktop = true)) }
+        views[tabId]?.let { BrowseWebView.applyUserAgent(context, it, settingsRepo.current, true) }
+        return true
+    }
+
     override fun onPageStarted(tabId: String, url: String) {
         if (!url.startsWith("http")) return
         updateTab(tabId) {
@@ -701,13 +856,27 @@ class BrowserController(
                 page = it.page.copy(url = url, loading = true, progress = 0, error = null),
             )
         }
+        // A server redirect, a form post or a script navigation never passes through
+        // shouldOverrideUrlLoading, so the remembered desktop choice is applied here as well. The
+        // document has already been requested under the old identity, so it is asked for again
+        // once — the flag is written before the reload, which is what stops that from looping.
+        if (applyRememberedDesktop(tabId, url)) {
+            views[tabId]?.let { view ->
+                freshResponseTabs += tabId
+                view.settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                view.loadUrl(url)
+            }
+        }
         // The match counter described the previous document; keeping it while the new one loads
         // would show "7 of 312" for a page that has not been searched yet.
         if (tabId == _ui.value.activeTabId && _find.value.active) {
             _find.value = _find.value.copy(current = 0, total = 0)
         }
-        // The offer belonged to the document that is being replaced.
-        if (tabId == _ui.value.activeTabId) _fillOffer.value = null
+        // The offers belonged to the document that is being replaced.
+        if (tabId == _ui.value.activeTabId) {
+            _fillOffer.value = null
+            _saveOffer.value = null
+        }
     }
 
     override fun onPageCommitted(tabId: String, view: WebView, url: String) {
@@ -930,13 +1099,17 @@ class BrowserController(
             rebuildViews()
             return
         }
-        if (settings.autofillPasswords != appliedAutofill) {
+        if (settings.autofillPasswords != appliedAutofill ||
+            settings.savePasswordPrompts != appliedSavePassword
+        ) {
             appliedAutofill = settings.autofillPasswords
-            if (settings.autofillPasswords) {
-                // Views created while the setting was off never ran the login-form script.
+            appliedSavePassword = settings.savePasswordPrompts
+            if (settings.autofillPasswords || settings.savePasswordPrompts) {
+                // Views created while both settings were off never ran the login-form script.
                 views.values.forEach { BrowseWebView.applyAutofillScript(it) }
             } else {
                 _fillOffer.value = null
+                _saveOffer.value = null
             }
         }
         views.values.forEach { view ->

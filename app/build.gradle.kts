@@ -30,8 +30,8 @@ android {
         applicationId = "dev.browse.browser"
         minSdk = 28
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.2.0"
+        versionCode = 5
+        versionName = "1.2.1"
 
         vectorDrawables.useSupportLibrary = true
 
@@ -122,6 +122,12 @@ dependencies {
 
     // addDocumentStartJavaScript, setUserAgentMetadata, WebSettingsCompat.
     implementation("androidx.webkit:webkit:1.18.0")
+
+    // The scheduled filter-list refresh. WorkManager owns the periodic wake-up, the network
+    // constraint, the battery-friendly batching and the process lifetime of the download, none
+    // of which an AlarmManager broadcast can promise on its own. Everything the app renders and
+    // filters still runs on-device.
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
 
     implementation(platform("androidx.compose:compose-bom:2025.12.01"))
     implementation("androidx.compose.ui:ui")

@@ -42,6 +42,7 @@ object BrowseWebView {
         onLinkLongPress: (url: String, text: String) -> Unit = { _, _ -> },
         onImageLongPress: (src: String, link: String?, alt: String) -> Unit = { _, _, _ -> },
         onLoginFieldDetected: () -> Unit = {},
+        onCredentialsSubmitted: (username: String, password: String) -> Unit = { _, _ -> },
         onPageTouch: () -> Unit = {},
     ): WebView {
         val webView = WebView(context)
@@ -66,7 +67,13 @@ object BrowseWebView {
         )
         // Same rule as the link bridge: present from the first frame, inert unless the page
         // script calls it, and it reports nothing but "a login form is here".
-        webView.addJavascriptInterface(AutofillBridge(onLoginFieldDetected), AutofillBridge.NAME)
+        webView.addJavascriptInterface(
+            AutofillBridge(
+                onLoginField = onLoginFieldDetected,
+                onSubmitted = onCredentialsSubmitted,
+            ),
+            AutofillBridge.NAME,
+        )
         webView.isVerticalScrollBarEnabled = true
         webView.settings.apply {
             javaScriptEnabled = settings.javaScriptEnabled
@@ -88,7 +95,7 @@ object BrowseWebView {
 
         applyCookiePolicy(webView, settings)
         applySafeBrowsing(webView, settings)
-        applyUserAgentMetadata(webView, profile, desktopMode)
+        applyUserAgentMetadata(webView, settings, desktopMode)
         installStartupScripts(context, webView, settings, profile)
         return webView
     }
@@ -123,6 +130,9 @@ object BrowseWebView {
     /**
      * Re-applies the UA (used by "Request desktop site"). Identity changes that touch the
      * document-start scripts rebuild the WebView instead, so scripts are never installed twice.
+     *
+     * The client hints go with it in both directions; see [applyUserAgentMetadata] for why the
+     * way back to mobile is not just "stop setting them".
      */
     fun applyUserAgent(
         context: Context,
@@ -136,7 +146,7 @@ object BrowseWebView {
             profile != null -> profile.userAgent
             else -> WebSettings.getDefaultUserAgent(context)
         }
-        applyUserAgentMetadata(webView, profile, desktopMode)
+        applyUserAgentMetadata(webView, settings, desktopMode)
     }
 
     /**
@@ -144,23 +154,31 @@ object BrowseWebView {
      * desktop UA with mobile hints (or the reverse) is exactly the contradiction sites
      * look for.
      *
+     * Three cases, and the third one is the subtle one. A WebView switched to the desktop site
+     * carries desktop metadata; switching it back with spoofing off has no profile to restore, and
+     * `setUserAgentMetadata` cannot be unset — it takes a value, and `WebSettings` has no getter —
+     * so the tab used to keep advertising a desktop form factor until it was recreated. Rebuilding
+     * the *native* mobile identity from WebView's own user agent is what actually clears it (see
+     * [NativeUserAgent]).
+     *
      * WebKit validates the metadata while building it (blank brand or version entries
-     * throw), so a broken profile must degrade to "UA string only" instead of crashing the
+     * throw), so a broken identity must degrade to "UA string only" instead of crashing the
      * WebView that is already being created.
      */
     private fun applyUserAgentMetadata(
         webView: WebView,
-        profile: FingerprintProfile?,
+        settings: AppSettings,
         desktopMode: Boolean,
     ) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) return
         val formFactors =
             WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS)
+        val profile = FingerprintProfiles.resolve(settings)
         val metadata = runCatching {
             when {
                 desktopMode -> DesktopUa.metadata(formFactors)
                 profile != null -> profile.userAgentMetadata(formFactors)
-                else -> null
+                else -> NativeUserAgent.forWebView(webView)?.userAgentMetadata(formFactors)
             }
         }.getOrElse { error ->
             Log.w(TAG, "Client hints skipped: the identity could not be built", error)
@@ -193,9 +211,10 @@ object BrowseWebView {
             // Long press reports through the bridge installed in [create]; the script no-ops
             // when the bridge is missing, so it can be appended unconditionally.
             append(asset(context, LinkPressBridge.BROWSE_LINK_SCRIPT)).append('\n')
-            // Login-form detection is opt-in with autofill itself: with the setting off there is
+            // Login-form detection is opt-in, and shared by both halves of the password feature:
+            // filling needs the form, saving needs the submit. With both settings off there is
             // nothing to offer, so the script is not shipped to pages either.
-            if (settings.autofillPasswords) {
+            if (settings.autofillPasswords || settings.savePasswordPrompts) {
                 append(asset(context, AutofillBridge.SCRIPT)).append('\n')
             }
         }

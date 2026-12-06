@@ -14,10 +14,11 @@ class FilterParser {
     private var skipped = 0
     private val network = ArrayList<NetworkRule>(4096)
     private val cosmetic = ArrayList<CosmeticRule>(1024)
+    private val cosmeticExceptions = ArrayList<CosmeticException>(16)
 
     fun parseAll(lines: Sequence<String>): ParsedFilters {
         for (line in lines) parseLine(line)
-        return ParsedFilters(network, cosmetic, skipped)
+        return ParsedFilters(network, cosmetic, skipped, cosmeticExceptions)
     }
 
     fun parseLine(raw: String) {
@@ -137,6 +138,8 @@ class FilterParser {
         var party = Party.ANY
         var required = 0
         var excluded = 0
+        var hideGeneric = false
+        var hideSpecific = false
         val includeDomains = ArrayList<String>(2)
         val excludeDomains = ArrayList<String>(2)
 
@@ -156,6 +159,12 @@ class FilterParser {
                     "first-party", "1p" -> party = if (negated) Party.THIRD else Party.FIRST
                     "all" -> required = ResourceType.ALL_BITS
                     "domain", "from" -> parseDomainList(value, includeDomains, excludeDomains)
+                    "generichide", "ghide" -> if (!negated) hideGeneric = true
+                    "elemhide", "ehide" -> if (!negated) {
+                        hideGeneric = true
+                        hideSpecific = true
+                    }
+                    "specifichide", "shide" -> if (!negated) hideSpecific = true
                     else -> {
                         val type = TYPE_ALIASES[key]
                         if (type != null) {
@@ -164,7 +173,7 @@ class FilterParser {
                             } else {
                                 required = required or type.bit
                             }
-                        } else if (key !in IGNORED_OPTIONS) {
+                        } else {
                             // Unsupported ($redirect, $removeparam, $replace, $csp, ...)
                             // or unknown: drop the rule rather than half-apply it.
                             skipped++
@@ -172,6 +181,20 @@ class FilterParser {
                         }
                     }
                 }
+            }
+        }
+        // An exception that only narrows element hiding is not a network rule at all: filed as
+        // one it would leave the generic CSS in place, which is the failure these rules exist to
+        // prevent (see [CosmeticException]).
+        if (exception && (hideGeneric || hideSpecific)) {
+            val scope = if (includeDomains.isNotEmpty()) {
+                includeDomains.toTypedArray()
+            } else {
+                hostnameScope(pattern, hostnameAnchored)
+            }
+            if (scope.isNotEmpty()) {
+                cosmeticExceptions.add(CosmeticException(scope, hideGeneric, hideSpecific))
+                return
             }
         }
         if (required == 0) required = ResourceType.DEFAULT_BITS
@@ -211,6 +234,27 @@ class FilterParser {
                 token = if (regex == null) FilterPattern.indexToken(pattern) else null,
             )
         )
+    }
+
+    /**
+     * The domain an element-hiding exception applies to when it names one directly
+     * (`@@||example.com^$generichide`), or an empty array when the pattern is not a plain host.
+     *
+     * A pattern with a path, a wildcard or a port cannot be turned into a domain scope; the rule
+     * then falls through to the network side instead of being guessed at.
+     */
+    private fun hostnameScope(pattern: String, hostnameAnchored: Boolean): Array<String> {
+        if (!hostnameAnchored) return NetworkRule.EMPTY_DOMAINS
+        // `||example.com^` — the `^` is the rule's separator, not part of the host.
+        val host = pattern.substringBefore('^').lowercase()
+        if (host.isEmpty() || host.length > 253 || host.indexOf('.') < 0) {
+            return NetworkRule.EMPTY_DOMAINS
+        }
+        for (c in host) {
+            val allowed = c.isLetterOrDigit() || c == '.' || c == '-' || c == '_'
+            if (!allowed) return NetworkRule.EMPTY_DOMAINS
+        }
+        return arrayOf(host)
     }
 
     private fun parseDomainList(
@@ -303,11 +347,6 @@ class FilterParser {
             put("other", ResourceType.OTHER)
             put("popup", ResourceType.POPUP)
         }
-
-        /** Exception-side hints that only narrow cosmetic filtering; safe to ignore here. */
-        val IGNORED_OPTIONS: Set<String> = setOf(
-            "generichide", "ghide", "elemhide", "ehide", "specifichide", "shide",
-        )
     }
 }
 

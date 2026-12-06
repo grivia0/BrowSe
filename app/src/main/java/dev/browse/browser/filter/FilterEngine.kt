@@ -83,9 +83,11 @@ class FilterEngine private constructor(
         fun build(lists: List<ParsedFilters>): FilterEngine {
             val network = ArrayList<NetworkRule>()
             val cosmeticRules = ArrayList<CosmeticRule>()
+            val cosmeticExceptions = ArrayList<CosmeticException>()
             for (list in lists) {
                 network.addAll(list.network)
                 cosmeticRules.addAll(list.cosmetic)
+                cosmeticExceptions.addAll(list.cosmeticExceptions)
             }
 
             val byToken = HashMap<String, MutableList<NetworkRule>>(network.size)
@@ -105,7 +107,12 @@ class FilterEngine private constructor(
             return FilterEngine(
                 tokenIndex = tokenIndex,
                 genericRules = generic.toTypedArray(),
-                cosmetic = CosmeticIndex.build(cosmeticRules, MAX_GENERIC_SELECTORS, MAX_TOTAL_SELECTORS),
+                cosmetic = CosmeticIndex.build(
+                    rules = cosmeticRules,
+                    exceptions = cosmeticExceptions,
+                    maxGenericSelectors = MAX_GENERIC_SELECTORS,
+                    maxTotalSelectors = MAX_TOTAL_SELECTORS,
+                ),
                 networkRuleCount = network.size,
                 cosmeticSelectorCount = cosmeticRules.size,
             )
@@ -119,11 +126,17 @@ class FilterEngine private constructor(
  * Generic selectors apply to every page and EasyList has several thousand of them, so
  * they are kept as one shared array. Domain rules are evaluated once per host and the
  * resulting stylesheet is cached, which keeps element hiding off the per-request path.
+ *
+ * The site's own say-so comes first: a `@@||host^$generichide` (or `$elemhide`,
+ * `$specifichide`) exception removes the generic set, the domain set, or both for that host — see
+ * [CosmeticException]. Cheaper than it sounds, because it is still one lookup per host and the
+ * answer is cached with the stylesheet it produced.
  */
 internal class CosmeticIndex private constructor(
     private val genericSelectors: Array<String>,
     private val domainRules: Array<CosmeticRule>,
     private val negatedGeneric: Array<CosmeticRule>,
+    private val exceptions: Array<CosmeticException>,
     private val maxTotalSelectors: Int,
 ) {
 
@@ -136,17 +149,32 @@ internal class CosmeticIndex private constructor(
         if (host.isEmpty()) return ""
         cache[host]?.let { return it }
 
-        val selectors = LinkedHashSet<String>(genericSelectors.size + domainRules.size.coerceAtMost(256))
-        for (selector in genericSelectors) selectors.add(selector)
-
-        for (rule in negatedGeneric) {
-            if (rule.excludeDomains.any { UrlParts.hostMatchesDomain(host, it) }) continue
-            apply(selectors, rule)
+        var includeGeneric = true
+        var includeSpecific = true
+        for (exception in exceptions) {
+            if (exception.domains.none { UrlParts.hostMatchesDomain(host, it) }) continue
+            if (exception.generic) includeGeneric = false
+            if (exception.specific) includeSpecific = false
         }
-        for (rule in domainRules) {
-            if (rule.domains.none { UrlParts.hostMatchesDomain(host, it) }) continue
-            if (rule.excludeDomains.any { UrlParts.hostMatchesDomain(host, it) }) continue
-            apply(selectors, rule)
+        if (!includeGeneric && !includeSpecific) {
+            cache[host] = ""
+            return ""
+        }
+
+        val selectors = LinkedHashSet<String>(genericSelectors.size + domainRules.size.coerceAtMost(256))
+        if (includeGeneric) {
+            for (selector in genericSelectors) selectors.add(selector)
+            for (rule in negatedGeneric) {
+                if (rule.excludeDomains.any { UrlParts.hostMatchesDomain(host, it) }) continue
+                apply(selectors, rule)
+            }
+        }
+        if (includeSpecific) {
+            for (rule in domainRules) {
+                if (rule.domains.none { UrlParts.hostMatchesDomain(host, it) }) continue
+                if (rule.excludeDomains.any { UrlParts.hostMatchesDomain(host, it) }) continue
+                apply(selectors, rule)
+            }
         }
 
         val css = buildCss(selectors)
@@ -177,6 +205,7 @@ internal class CosmeticIndex private constructor(
 
         fun build(
             rules: List<CosmeticRule>,
+            exceptions: List<CosmeticException>,
             maxGenericSelectors: Int,
             maxTotalSelectors: Int,
         ): CosmeticIndex {
@@ -199,6 +228,7 @@ internal class CosmeticIndex private constructor(
                 genericSelectors = generic.toTypedArray(),
                 domainRules = domainRules.toTypedArray(),
                 negatedGeneric = negatedGeneric.toTypedArray(),
+                exceptions = exceptions.toTypedArray(),
                 maxTotalSelectors = maxTotalSelectors,
             )
         }

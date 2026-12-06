@@ -33,6 +33,14 @@ interface PageHost {
 
     /** The user held an image in [tabId]; surface the image action sheet. */
     fun onImageLongPressed(tabId: String, src: String, link: String?, alt: String)
+
+    /**
+     * A main-frame navigation is about to start.
+     *
+     * Called before the request goes out, which is the last moment at which the tab's identity
+     * can still be changed for *that* document — the per-site desktop choice is applied here.
+     */
+    fun onNavigationIntent(tabId: String, url: String)
 }
 
 /**
@@ -79,6 +87,9 @@ class BrowseClient(
         val scheme = url.scheme?.lowercase() ?: return false
         val settings = host.currentSettings()
         if (request.isForMainFrame) document.track(url.toString())
+        // Before the https upgrade below and before the load itself: a site the user asked for in
+        // desktop mode must be requested as desktop, not corrected afterwards.
+        if (request.isForMainFrame) host.onNavigationIntent(tabId, url.toString())
 
         if (settings.httpsOnly && scheme == "http") {
             val upgraded = url.toString().replaceFirst("http://", "https://")
