@@ -673,8 +673,9 @@ off — while staying compatible with ordinary sites.
   Lens; an inline picture has no address for those.
 - **Autofill fills; it does not sign in.** The form now carries the values in the page's own
   framework state, so pressing the site's button submits a filled form — but BrowSe never presses
-  that button for you. Full-screen video only covers pages that implement HTML5 fullscreen; a
-  site that installs its own player overlay keeps whatever it draws.
+  that button for you.
+- **Full-screen video covers HTML5 fullscreen.** A site that installs its own player overlay keeps
+  whatever it draws.
 - **Instrumented tests run on hardware.** `connectedDebugAndroidTest` covers the tab model, the
   tab switcher and both password bars; the rest of the UI is verified by build and manual QA.
 
