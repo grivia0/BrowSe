@@ -31,8 +31,19 @@ interface PageHost {
     /** The user held a link in [tabId]; surface the link action sheet. */
     fun onLinkLongPressed(tabId: String, url: String, text: String)
 
-    /** The user held an image in [tabId]; surface the image action sheet. */
-    fun onImageLongPressed(tabId: String, src: String, link: String?, alt: String)
+    /**
+     * The user held an image in [tabId]; surface the image action sheet.
+     *
+     * [dataUrl] is a `data:` URL the page resolved a `blob:` image to (`src` is then the blob),
+     * or null when the `src` already names its bytes.
+     */
+    fun onImageLongPressed(
+        tabId: String,
+        src: String,
+        link: String?,
+        alt: String,
+        dataUrl: String?,
+    )
 
     /**
      * A main-frame navigation is about to start.

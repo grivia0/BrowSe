@@ -14,9 +14,14 @@
  *  - Saving is decided in the app, not here: this script never stores anything, and a submission
  *    is only offered to the user as a question.
  *
- * Values are set through the native setter and followed by `input` and `change` events, because
- * frameworks (React, Vue, older jQuery validators) read the DOM through their own listeners and
- * ignore a plain `el.value = x`.
+ * Values are set through the native setter and announced with the event sequence a person
+ * typing produces — `input` (an `InputEvent`, so frameworks that read `inputType` see an
+ * insertion), a `keydown`/`keyup` pair, and `change` — because frameworks (React, Vue, older
+ * jQuery validators) keep the value in their own state and submit *that*, not the DOM. Filling
+ * then focuses and blurs the field, which is the other half of the same problem: a form that
+ * validates on blur only enables its submit button after the box is left. Nothing here presses
+ * the site's login button; the user does that, with a form whose handlers already know the
+ * values.
  *
  * Installed as a document-start script (all frames) and idempotent. Without the injected bridge
  * (JS disabled, or the interface failed to attach) every report is a no-op.
@@ -62,8 +67,50 @@
     } else {
       field.value = value;
     }
-    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.dispatchEvent(inputEvent(value));
+    // A validator that listens for keys rather than values still sees the field as edited; the
+    // key is `Unidentified` because no single key produced an autofilled value.
+    dispatchKey(field, 'keydown');
+    dispatchKey(field, 'keyup');
     field.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  // An InputEvent where the engine has one: `inputType` and `data` are what React's and Vue's
+  // listeners read to decide that a human typed. Older engines get the plain event they know.
+  function inputEvent(value) {
+    try {
+      return new window.InputEvent('input', {
+        bubbles: true,
+        inputType: 'insertText',
+        data: value
+      });
+    } catch (error) {
+      return new Event('input', { bubbles: true });
+    }
+  }
+
+  function dispatchKey(field, type) {
+    try {
+      field.dispatchEvent(new window.KeyboardEvent(type, { bubbles: true, key: 'Unidentified' }));
+    } catch (error) {
+      /* no KeyboardEvent constructor: the input event is all this engine can be told */
+    }
+  }
+
+  // Leaving the field is what runs a blur validator, and a form that validates on blur keeps its
+  // submit button disabled until one has run. Focus comes first because blur only fires on a
+  // focused element, and a detached node throws on focus — in which case there is nothing to do.
+  function leave(field) {
+    try {
+      field.focus();
+    } catch (error) {
+      return;
+    }
+    try {
+      field.blur();
+    } catch (error) {
+      /* the node went away between focus and blur */
+    }
   }
 
   // The username is the text/email field of the same form that comes before the password box;
@@ -94,8 +141,16 @@
       if (!fields.length || !password) return false;
       var target = fields[0];
       var user = usernameField(target);
-      if (user && username) setValue(user, username);
+      if (user && username) {
+        setValue(user, username);
+        // The username is left first: a form that checks "does this account exist" on blur
+        // needs that check to have run before the password is written.
+        leave(user);
+      }
       setValue(target, password);
+      leave(target);
+      // The caret ends in the password box, which is where the user's next tap belongs and what
+      // raises the keyboard over a form that is now filled in.
       target.focus();
       return true;
     } catch (error) {

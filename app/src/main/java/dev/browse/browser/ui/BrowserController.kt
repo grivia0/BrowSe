@@ -40,6 +40,7 @@ import dev.browse.browser.web.BrowseWebView
 import dev.browse.browser.web.BrowserLocale
 import dev.browse.browser.web.Downloads
 import dev.browse.browser.web.FullscreenVideo
+import dev.browse.browser.web.ImageSource
 import dev.browse.browser.web.ImageTransfer
 import dev.browse.browser.web.PageHost
 import kotlinx.coroutines.CoroutineScope
@@ -77,8 +78,35 @@ data class LinkTarget(val url: String, val text: String)
  * `link` is the anchor the image was wrapped in, when there was one: a thumbnail inside a link
  * is both a picture and a link, so the sheet offers both sets of actions. `alt` is the image's
  * alt text — the closest thing a picture has to a title.
+ *
+ * `bytes` is a `data:` URL the page resolved a `blob:` image to. A blob names memory only its
+ * own document can read, so it cannot be fetched or opened by URL; the page turns it into a
+ * `data:` URL, and that string is the picture, capped at [ImageSource.MAX_DATA_URL_CHARS]. A
+ * plain `data:` image needs no such help — its `url` already carries the bytes.
  */
-data class ImageTarget(val url: String, val link: String?, val alt: String)
+data class ImageTarget(
+    val url: String,
+    val link: String?,
+    val alt: String,
+    val bytes: String? = null,
+) {
+
+    /** What the reported `src` was, which decides which actions the sheet can offer. */
+    val scheme: ImageSource.Scheme? get() = ImageSource.of(url)?.scheme
+
+    /** True when the picture has an address another tab, app or Lens query can be pointed at. */
+    val addressable: Boolean get() = scheme == ImageSource.Scheme.HTTP
+
+    /**
+     * The URL the picture's bytes come from: a `data:` `src` as-is, a `blob:` as the `data:`
+     * URL the page resolved, and an http(s) `src` itself. Null when there are no bytes to read.
+     */
+    val byteSource: String?
+        get() = when (scheme) {
+            ImageSource.Scheme.HTTP, ImageSource.Scheme.DATA -> url
+            else -> bytes
+        }
+}
 
 /**
  * A saved login the user can apply to the page on screen.
@@ -567,10 +595,16 @@ class BrowserController(
         _linkTarget.value = LinkTarget(url, text)
     }
 
-    override fun onImageLongPressed(tabId: String, src: String, link: String?, alt: String) {
+    override fun onImageLongPressed(
+        tabId: String,
+        src: String,
+        link: String?,
+        alt: String,
+        dataUrl: String?,
+    ) {
         if (tabId != _ui.value.activeTabId) return
         _linkTarget.value = null
-        _imageTarget.value = ImageTarget(src, link, alt)
+        _imageTarget.value = ImageTarget(src, link, alt, dataUrl)
     }
 
     fun dismissLinkTarget() {
@@ -779,7 +813,9 @@ class BrowserController(
                 onDownload(tabId, url, userAgent, contentDisposition, mimeType, contentLength)
             },
             onLinkLongPress = { url, text -> onLinkLongPressed(tabId, url, text) },
-            onImageLongPress = { src, link, alt -> onImageLongPressed(tabId, src, link, alt) },
+            onImageLongPress = { src, link, alt, bytes ->
+                onImageLongPressed(tabId, src, link, alt, bytes)
+            },
             onLoginFieldDetected = { onLoginFieldDetected(tabId) },
             onCredentialsSubmitted = { username, password ->
                 onCredentialsSubmitted(tabId, username, password)

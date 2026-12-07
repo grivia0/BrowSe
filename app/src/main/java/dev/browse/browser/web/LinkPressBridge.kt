@@ -14,12 +14,20 @@ import android.webkit.JavascriptInterface
  *
  * The exposed surface is deliberately inert: a page can only report a URL it already owns, and
  * the reported URL still needs an explicit choice in the sheet, so an untrusted page gains no
- * capability it did not have. Only absolute HTTP(S) targets are forwarded — `javascript:`,
- * `data:` and fragment links have nothing the sheet could open, copy, download or share.
+ * capability it did not have. Links must be absolute HTTP(S) — `javascript:`, `data:` and
+ * fragment links have nothing the sheet could open, copy, download or share. Images may also be
+ * `data:` or `blob:` (see [ImageSource]): a `data:` URL *is* the picture, and a blob is resolved
+ * by the page script into a `data:` URL before it arrives here. Both are capped, and neither is
+ * decoded or fetched until the user picks an action.
  */
 class LinkPressBridge(
     private val onLongPress: (url: String, text: String) -> Unit,
-    private val onImageLongPress: (src: String, link: String?, alt: String) -> Unit = { _, _, _ -> },
+    private val onImageLongPress: (
+        src: String,
+        link: String?,
+        alt: String,
+        dataUrl: String?,
+    ) -> Unit = { _, _, _, _ -> },
 ) {
 
     private val main = Handler(Looper.getMainLooper())
@@ -32,16 +40,21 @@ class LinkPressBridge(
     }
 
     /**
-     * @param src absolute URL of the image the finger landed on
+     * @param src absolute URL of the image the finger landed on (http(s), `data:` or `blob:`)
      * @param link href of the anchor wrapping that image, when there is one
      * @param alt the image's alt text, used as the sheet's title
+     * @param dataUrl for a `blob:` image, the `data:` URL the page resolved it to; absent for the
+     *   other schemes, whose `src` already carries (or names) the bytes
      */
     @JavascriptInterface
-    fun longPressImage(src: String?, link: String?, alt: String?) {
-        val image = webUrl(src) ?: return
+    fun longPressImage(src: String?, link: String?, alt: String?, dataUrl: String?) {
+        val image = ImageSource.of(src) ?: return
         val target = webUrl(link)
+        val bytes = dataUrl?.trim()?.takeIf {
+            DataUrl.isDataUrl(it) && it.length <= ImageSource.MAX_DATA_URL_CHARS
+        }
         val label = alt?.trim().orEmpty().take(MAX_LABEL)
-        main.post { onImageLongPress(image, target, label) }
+        main.post { onImageLongPress(image.url, target, label, bytes) }
     }
 
     /** The absolute http(s) form of [raw], or null when it is not something a sheet can act on. */
@@ -65,4 +78,5 @@ class LinkPressBridge(
         private const val MAX_LABEL = 200
     }
 }
+
 

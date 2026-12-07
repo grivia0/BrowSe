@@ -177,8 +177,10 @@ fun BrowserScreen(
      * Runs one image-sheet action.
      *
      * "Copy image" and "Share image" need the bytes rather than the address, so they fetch
-     * through [ImageTransfer] off the main thread. Both degrade to the URL: a share sheet with
-     * the address in it is still useful, and an empty clipboard is not.
+     * through [ImageTransfer] off the main thread — from the `src` for an http(s) or `data:`
+     * image, and from the `data:` URL the page resolved a `blob:` to. Both degrade to the URL,
+     * but only for an addressable image: an inline picture has no address to fall back to, so a
+     * failed decode says so instead.
      */
     fun runImageAction(action: ImageAction, target: ImageTarget) {
         val link = target.link
@@ -212,13 +214,17 @@ fun BrowserScreen(
             }
             ImageAction.COPY_IMAGE, ImageAction.SHARE_IMAGE -> {
                 val share = action == ImageAction.SHARE_IMAGE
-                val url = target.url
+                // An inline image is fed to the fetcher as its `data:` URL, which is the picture.
+                val source = target.byteSource ?: return
+                // A share sheet holding the address is still useful; one holding a `blob:` or a
+                // megabyte of base64 is not, so only an http(s) image has that fallback.
+                val address = target.url.takeIf { target.addressable }
                 val userAgent = controller.userAgent()
                 val referer = controller.currentUrl()
                 controller.dismissImageTarget()
                 scope.launch {
                     val image = withContext(Dispatchers.IO) {
-                        ImageTransfer.fetch(context, url, userAgent, referer)
+                        ImageTransfer.fetch(context, source, userAgent, referer)
                     }
                     when {
                         image != null && share -> ImageTransfer.share(context, image)
@@ -226,7 +232,7 @@ fun BrowserScreen(
                             Toast.makeText(context, "This image cannot be copied", Toast.LENGTH_SHORT)
                                 .show()
                         }
-                        share -> shareLink(context, url)
+                        share && address != null -> shareLink(context, address)
                         else -> Toast
                             .makeText(context, "This image cannot be copied", Toast.LENGTH_SHORT)
                             .show()

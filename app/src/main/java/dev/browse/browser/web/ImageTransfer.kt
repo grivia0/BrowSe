@@ -23,6 +23,9 @@ import java.security.MessageDigest
  *
  * Cookies and the tab's user agent go along, or half the web answers 403 for a picture the page
  * is showing right now. A `Referer` is sent for the same reason: hotlink protection keys off it.
+ * A `data:` URL needs none of that: its bytes are the URL, so they are decoded straight into the
+ * cache (see [DataUrl]). A `blob:` has bytes only the page can read and arrives here already
+ * resolved to a `data:` URL by the long-press script.
  *
  * The size ceiling is deliberate: this path exists to attach a picture to a share sheet, not to
  * stage a 200 MB video in the cache. Anything larger is left to "Download image".
@@ -31,23 +34,37 @@ object ImageTransfer {
 
     private const val TAG = "ImageTransfer"
     private const val DIR = "shared-images"
-    private const val MAX_BYTES = 12L * 1024 * 1024
     private const val TIMEOUT_MS = 15_000
     private const val KEEP_MS = 24L * 60 * 60 * 1000
+
+    /** Matches [DataUrl.MAX_BYTES]; the ceiling a share-sheet attachment must stay under. */
+    private val MAX_BYTES = DataUrl.MAX_BYTES.toLong()
 
     /** A cached image plus the type to declare when sharing or copying it. */
     data class CachedImage(val uri: Uri, val mimeType: String)
 
     /**
-     * Downloads [url] into the cache. Blocking: call from an IO dispatcher.
+     * Stages [url] in the cache. Blocking: call from an IO dispatcher.
      *
-     * Returns null when the image cannot be fetched, is too large, or is not an http(s) URL —
-     * the caller then falls back to sharing the link itself.
+     * Returns null when the image cannot be fetched, is too large, or is a source this class
+     * cannot read (a bare `blob:`) — the caller then falls back to sharing the link itself.
      */
-    fun fetch(context: Context, url: String, userAgent: String?, referer: String?): CachedImage? {
-        if (!url.startsWith("http://") && !url.startsWith("https://")) return null
-        val connection = runCatching { URL(url).openConnection() as HttpURLConnection }.getOrNull()
-            ?: return null
+    fun fetch(context: Context, url: String, userAgent: String?, referer: String?): CachedImage? =
+        when (ImageSource.of(url)?.scheme) {
+            ImageSource.Scheme.HTTP -> fetchHttp(context, url, userAgent, referer)
+            ImageSource.Scheme.DATA -> storeData(context, url)
+            else -> null
+        }
+
+    /** http(s) download, with the tab's identity and cookies so a CDN serves the same bytes. */
+    private fun fetchHttp(
+        context: Context,
+        url: String,
+        userAgent: String?,
+        referer: String?,
+    ): CachedImage? {
+        val connection = runCatching { URL(url).openConnection() as HttpURLConnection }
+            .getOrNull() ?: return null
         // The whole body is one try/finally so every early exit still disconnects: a rejected
         // content type or an oversized file must not leave a socket open.
         return try {
@@ -99,6 +116,26 @@ object ImageTransfer {
         } finally {
             connection.disconnect()
         }
+    }
+
+    /**
+     * Writes the bytes a `data:` URL carries into the same cache the downloads use, so "share
+     * image" and "copy image" treat an inline picture exactly like a fetched one.
+     */
+    private fun storeData(context: Context, url: String): CachedImage? {
+        val parsed = DataUrl.parse(url) ?: return null
+        return runCatching {
+            val directory = File(context.cacheDir, DIR).apply { mkdirs() }
+            sweep(directory)
+            val file = File(directory, "${digest(url)}.${DataUrl.extensionFor(parsed.mimeType)}")
+            val temp = File(directory, "${file.name}.part")
+            temp.outputStream().use { it.write(parsed.bytes) }
+            if (!temp.renameTo(file)) {
+                file.delete()
+                temp.renameTo(file)
+            }
+            CachedImage(providerUri(context, file), parsed.mimeType)
+        }.getOrNull()
     }
 
     /** Shares [image] through the system chooser. */
@@ -163,17 +200,7 @@ object ImageTransfer {
 
     private fun extension(url: String, mimeType: String): String {
         val fromUrl = extensionOf(url)
-        if (fromUrl.isNotEmpty()) return fromUrl
-        return when (mimeType) {
-            "image/jpeg" -> "jpg"
-            "image/png" -> "png"
-            "image/gif" -> "gif"
-            "image/webp" -> "webp"
-            "image/avif" -> "avif"
-            "image/bmp" -> "bmp"
-            "image/svg+xml" -> "svg"
-            else -> "img"
-        }
+        return if (fromUrl.isNotEmpty()) fromUrl else DataUrl.extensionFor(mimeType)
     }
 
     /** Lower-case extension of the URL's last path segment, or "" when it has none. */

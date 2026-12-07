@@ -60,8 +60,9 @@ groups. The switcher shows a captured preview per tab and a FAB for the next one
 
 Hold a link: open here, open in a new tab, open in incognito, copy, share. Hold an image:
 open in a new tab, download, copy the picture, share it, copy its address, or reverse-search
-it — plus the link rows when the picture is wrapped in one. Non-HTTP(S) targets never reach
-either sheet.
+it — plus the link rows when the picture is wrapped in one. Inline `data:` and `blob:` images
+can be copied and shared too: the bytes are decoded on the device, so a picture with no
+address still leaves the page, and the rows that would need one are left out.
 
 </td>
 </tr>
@@ -296,7 +297,7 @@ flowchart TB
     G["BrowseClient<br/>shouldInterceptRequest"]
     H["LinkPressBridge<br/>long_press.js"]
     H2["AutofillBridge<br/>autofill.js"]
-    M["ImageTransfer<br/>cache + FileProvider"]
+    M["ImageTransfer<br/>network fetch · data: decode<br/>cache + FileProvider"]
     V["FullscreenVideo<br/>HTML5 fullscreen host"]
   end
   subgraph Flt["Filter"]
@@ -439,6 +440,14 @@ The origin is re-checked at the moment of filling, because a redirect between th
 tap could have moved the tab somewhere else. Filling is an evaluated script, not a
 `@JavascriptInterface` method, so a page cannot call it with arguments of its choosing.
 
+A fill also has to look like typing, not just change the DOM. The value is written through the
+prototype's setter and then announced with the events a person produces — an `input` event that is
+an `InputEvent` (`inputType: 'insertText'`, the value as `data`), a `keydown`/`keyup` pair, and
+`change` — after which the field is focused and blurred. That is what makes a framework-driven
+login submit: React and Vue keep the value in their own state and post *that*, so a silent write
+had the site posting an empty string, and a form that validates on blur never enabled its button.
+The script does not press the site's login button; that press stays the user's.
+
 Saving is the one path that carries values *out* of a page, so it is fenced in: off by default,
 `https` only (a password typed into a page in the clear is already exposed, and keeping it would
 make BrowSe the place it leaked from), skipped when the vault already holds that login with the
@@ -559,6 +568,8 @@ Pure-JVM JUnit 4 tests — no Robolectric, no device required:
 | `NativeUserAgentTest` | WebView's own identity parsed back out of its user agent — the full and the reduced Android 10+ forms, desktop recognised as not mobile, Chromium-shaped brands, non-browser strings rejected |
 | `SaveProposalTest` | When the save prompt is worth showing: the opt-in, `https` only, no duplicate of a stored pair, `Never` per host, username-less logins, a changed password marked as an update |
 | `VaultLockTest` | Which unlock the gate can ask for: off, biometric on a secured device, screen-lock fallback, and no screen lock meaning no gate |
+| `DataUrlTest` | Inline images decoded: base64 (flag case-insensitive) and percent-encoded payloads, raw binary bytes, a missing type, the size cap, malformed and empty input, extensions for the common types |
+| `ImageSourceTest` | Which image `src` values the sheet accepts: http(s) and `data:` fetchable, `blob:` recognised but not fetchable, `file:`/`javascript:`/fragments/authority-less URLs refused, whitespace trimmed |
 
 ### Instrumented tests
 
@@ -655,15 +666,19 @@ off — while staying compatible with ordinary sites.
   fresh one keeps the tab's current mode instead of guessing. A server-side redirect to another
   host still gets one extra request, because the document was already asked for under the old
   identity.
-- **Image actions need a real URL.** `data:` and `blob:` images can be viewed but not copied,
-  shared or downloaded — there is no address to fetch them by. Full-screen video only covers
-  pages that implement HTML5 fullscreen; a site that installs its own player overlay keeps
-  whatever it draws.
+- **Inline images are capped, not unlimited.** A `blob:` is read by the page into a `data:` URL
+  before it is reported, and both that read and the decode on this side stop at 12 MiB (the URL
+  itself at 17M characters) — a huge inline image still opens the sheet, just without bytes to
+  copy or share. Only http(s) images can be opened in a tab, downloaded, addressed or sent to
+  Lens; an inline picture has no address for those.
+- **Autofill fills; it does not sign in.** The form now carries the values in the page's own
+  framework state, so pressing the site's button submits a filled form — but BrowSe never presses
+  that button for you. Full-screen video only covers pages that implement HTML5 fullscreen; a
+  site that installs its own player overlay keeps whatever it draws.
 - **Instrumented tests run on hardware.** `connectedDebugAndroidTest` covers the tab model, the
   tab switcher and both password bars; the rest of the UI is verified by build and manual QA.
 
-Planned next: `data:` and `blob:` image actions, and a closer look at form fills that never fire
-a submit event.
+Planned next: an optional "fill and submit" for logins, and a pass over the start page.
 
 ---
 

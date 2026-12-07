@@ -40,7 +40,8 @@ object BrowseWebView {
         chromeClient: WebChromeClient,
         downloadListener: DownloadListener,
         onLinkLongPress: (url: String, text: String) -> Unit = { _, _ -> },
-        onImageLongPress: (src: String, link: String?, alt: String) -> Unit = { _, _, _ -> },
+        onImageLongPress: (src: String, link: String?, alt: String, dataUrl: String?) -> Unit =
+            { _, _, _, _ -> },
         onLoginFieldDetected: () -> Unit = {},
         onCredentialsSubmitted: (username: String, password: String) -> Unit = { _, _ -> },
         onPageTouch: () -> Unit = {},

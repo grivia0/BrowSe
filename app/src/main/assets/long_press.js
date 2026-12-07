@@ -8,8 +8,11 @@
  *
  * Images win over the link that wraps them: a long press on a thumbnail is a request about the
  * picture (save it, share it, open it alone), and the sheet still offers the link's actions
- * because the anchor is reported alongside. Only absolute http(s) URLs are forwarded — a
- * `data:` or `blob:` image has nothing that can be downloaded, shared or opened by URL.
+ * because the anchor is reported alongside. All three kinds of picture are forwarded: an
+ * absolute http(s) URL, a `data:` URL (whose bytes are the URL itself), and a `blob:` URL, which
+ * names bytes only this document can read. A blob therefore cannot leave the page as a URL, so
+ * it is read into a `data:` URL here, before the report, and sent as the fourth argument; the app
+ * decodes nothing until the user picks an action.
  *
  * It is installed as a document-start script (all frames) and is idempotent, so it is safe to
  * evaluate more than once. `window.BrowseLink` is the injected Java bridge; without it (JS
@@ -63,6 +66,41 @@
     image = null;
   }
 
+  // A blob: URL names bytes in this document's memory, so the app cannot fetch it. FileReader
+  // turns it into the data: URL the app can decode. A failed read still reports the blob URL;
+  // the sheet then simply has no bytes to copy, share or save, which is the old behaviour.
+  var MAX_BLOB_BYTES = 12 * 1024 * 1024;
+
+  function resolveBlob(src, done) {
+    if (!window.fetch || !window.FileReader) {
+      done('');
+      return;
+    }
+    fetch(src).then(function (response) {
+      return response.ok ? response.blob() : null;
+    }).then(function (blob) {
+      if (!blob || blob.size > MAX_BLOB_BYTES) {
+        done('');
+        return;
+      }
+      var reader = new FileReader();
+      reader.onloadend = function () {
+        var result = reader.result;
+        done(typeof result === 'string' && result.indexOf('data:') === 0 ? result : '');
+      };
+      reader.onerror = function () { done(''); };
+      reader.readAsDataURL(blob);
+    }).catch(function () { done(''); });
+  }
+
+  function deliver(target, dataUrl) {
+    try {
+      window.BrowseLink.longPressImage(target.src, target.href, target.alt, dataUrl || '');
+    } catch (error) {
+      swallowClick = false;
+    }
+  }
+
   function hold() {
     timer = null;
     var target = image;
@@ -71,13 +109,17 @@
     link = null;
     if (!target && !anchor) return;
     swallowClick = true;
-    try {
-      if (target) {
-        window.BrowseLink.longPressImage(target.src, target.href, target.alt);
+    if (target) {
+      if (target.src.indexOf('blob:') === 0) {
+        resolveBlob(target.src, function (dataUrl) { deliver(target, dataUrl); });
       } else {
-        window.BrowseLink.longPressLink(anchor.href, (anchor.textContent || '')
-          .replace(/\s+/g, ' ').trim().slice(0, 200));
+        deliver(target, '');
       }
+      return;
+    }
+    try {
+      window.BrowseLink.longPressLink(anchor.href, (anchor.textContent || '')
+        .replace(/\s+/g, ' ').trim().slice(0, 200));
     } catch (error) {
       swallowClick = false;
     }
@@ -92,8 +134,10 @@
     var img = fromEvent(event, 'IMG');
     if (img) {
       var src = img.currentSrc || img.src || '';
-      // Only fetchable images: data:, blob: and CSS backgrounds have no URL to act on.
-      if (src.indexOf('http') === 0) {
+      // http(s), data: and blob: images all name a picture the sheet can act on. A CSS
+      // background image has no element-local source to read, so it is not one of these.
+      if (src.indexOf('http') === 0 || src.indexOf('data:') === 0 ||
+          src.indexOf('blob:') === 0) {
         var wrapper = anchorOf(img);
         image = {
           src: src,

@@ -56,6 +56,11 @@ enum class ImageAction {
  * that leave the app or the clipboard (copy, share, copy address, Lens), and finally the link
  * the picture was wrapped in, when there is one. Blocks are separated by dividers, so the one
  * destructive-ish choice — sending the URL to Google — is not adjacent to "download".
+ *
+ * A row is only shown when it can work. An image whose `src` is a `data:` URL (or a `blob:` the
+ * page resolved to one) has bytes but no address, so it offers copy and share and nothing that
+ * needs a URL: no new tab, no download, no Lens query. Showing a row that is certain to fail
+ * would be worse than leaving it out.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,6 +72,11 @@ fun ImageMenuSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+
+    // A `data:` image — or a `blob:` the page resolved to one — has bytes but no address, so the
+    // rows that need a URL (new tab, download, Lens) are left out instead of failing on tap.
+    val addressable = target.addressable
+    val readable = target.byteSource != null
 
     // The sheet finishes its exit spring before the action runs, so the page never changes
     // underneath a sheet that is still visible.
@@ -82,13 +92,19 @@ fun ImageMenuSheet(
         Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 8.dp)) {
                 Text(
-                    text = target.alt.ifBlank { fileNameOf(target.url) },
+                    text = target.alt.ifBlank {
+                        fileNameOf(target.url).ifBlank { if (addressable) "Image" else "Inline image" }
+                    },
                     style = Emphasized.titleMedium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (pageHost.isBlank()) target.url else "Image on $pageHost",
+                    text = when {
+                        pageHost.isNotBlank() -> "Image on $pageHost"
+                        addressable -> hostOf(target.url).ifBlank { target.url }
+                        else -> "Inline image"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -96,27 +112,40 @@ fun ImageMenuSheet(
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
-            ImageActionRow("Open image in new tab", Icons.AutoMirrored.Filled.OpenInNew) {
-                close { onAction(ImageAction.OPEN_IN_NEW_TAB) }
+            if (addressable) {
+                ImageActionRow("Open image in new tab", Icons.AutoMirrored.Filled.OpenInNew) {
+                    close { onAction(ImageAction.OPEN_IN_NEW_TAB) }
+                }
+                ImageActionRow("Download image", Icons.Filled.Download) {
+                    close { onAction(ImageAction.DOWNLOAD) }
+                }
             }
-            ImageActionRow("Download image", Icons.Filled.Download) {
-                close { onAction(ImageAction.DOWNLOAD) }
+            if (addressable && readable) {
+                HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
             }
-            HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
-            ImageActionRow("Copy image", Icons.Filled.ContentCopy) {
-                close { onAction(ImageAction.COPY_IMAGE) }
+            if (readable) {
+                ImageActionRow("Copy image", Icons.Filled.ContentCopy) {
+                    close { onAction(ImageAction.COPY_IMAGE) }
+                }
+                ImageActionRow("Share image", Icons.Filled.Share) {
+                    close { onAction(ImageAction.SHARE_IMAGE) }
+                }
             }
-            ImageActionRow("Share image", Icons.Filled.Share) {
-                close { onAction(ImageAction.SHARE_IMAGE) }
+            if (addressable && readable) {
+                HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
             }
-            ImageActionRow("Copy image address", Icons.Filled.Link) {
-                close { onAction(ImageAction.COPY_ADDRESS) }
-            }
-            ImageActionRow("Search image with Google Lens", Icons.Filled.ImageSearch) {
-                close { onAction(ImageAction.SEARCH_LENS) }
+            if (addressable) {
+                ImageActionRow("Copy image address", Icons.Filled.Link) {
+                    close { onAction(ImageAction.COPY_ADDRESS) }
+                }
+                ImageActionRow("Search image with Google Lens", Icons.Filled.ImageSearch) {
+                    close { onAction(ImageAction.SEARCH_LENS) }
+                }
             }
             if (target.link != null) {
-                HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+                if (addressable || readable) {
+                    HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+                }
                 ImageActionRow("Open link", Icons.Filled.OpenInBrowser) {
                     close { onAction(ImageAction.OPEN_LINK) }
                 }
@@ -150,8 +179,13 @@ private fun ImageActionRow(label: String, icon: ImageVector, onClick: () -> Unit
  * Last path segment of [url], used as the sheet's title when the image has no alt text.
  *
  * A bare `abc123.jpg` says more than a 400-character signed CDN URL, and the URL itself is
- * still shown under the title.
+ * still shown under the title. An inline image has no path to take a name from — the last
+ * segment of a `data:` URL is base64 — so it contributes nothing and the caller falls back.
  */
-private fun fileNameOf(url: String): String =
-    url.substringBefore('?').substringBefore('#').trimEnd('/').substringAfterLast('/')
+private fun fileNameOf(url: String): String {
+    if (url.startsWith("data:", ignoreCase = true) || url.startsWith("blob:", ignoreCase = true)) {
+        return ""
+    }
+    return url.substringBefore('?').substringBefore('#').trimEnd('/').substringAfterLast('/')
         .ifBlank { hostOf(url) }
+}
