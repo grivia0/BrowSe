@@ -79,6 +79,15 @@ data class AppSettings(
      */
     val autofillPasswords: Boolean = false,
     /**
+     * Press the site's own sign-in control after a fill.
+     *
+     * A third opt-in, separate from reading the vault and from writing it: filling a form hands
+     * the site its values, but pressing its button is the request the site actually acts on, so it
+     * needs its own answer. Off by default, and only read when [autofillPasswords] is on — with
+     * nothing filled there is nothing to submit. See [signInAfterFill].
+     */
+    val autofillSubmit: Boolean = false,
+    /**
      * Offer to save a login the page just submitted.
      *
      * Also off by default, and separate from [autofillPasswords]: reading the vault and writing
@@ -112,6 +121,16 @@ data class AppSettings(
     val spoofWebgl: Boolean = true,
     val spoofScreen: Boolean = true,
 ) {
+
+    /**
+     * True when a fill should also press the page's submit control.
+     *
+     * Both switches in one place: [autofillSubmit] is what the user asked for, while
+     * [autofillPasswords] decides whether anything was filled at all. Reading this instead of the
+     * raw flag keeps the settings row, the bar's label and the script call from drifting apart.
+     */
+    val signInAfterFill: Boolean get() = autofillPasswords && autofillSubmit
+
     /** True when the WebView must be rebuilt (UA, client hints, document scripts). */
     fun fingerprintSignature(): String =
         "$fingerprintMode|$fingerprintDeviceIndex|$fingerprintSeed|$spoofCanvas|" +

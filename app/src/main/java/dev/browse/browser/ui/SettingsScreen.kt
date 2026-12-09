@@ -334,6 +334,14 @@ fun SettingsScreen(
                         onCheckedChange = { repo.update { s -> s.copy(autofillPasswords = it) } },
                     )
                     SettingSwitch(
+                        title = "Sign in after filling",
+                        description = "Press the site's own login button once the form is " +
+                            "filled. Off by default: filling leaves that press to you.",
+                        checked = settings.autofillSubmit,
+                        enabled = settings.autofillPasswords,
+                        onCheckedChange = { repo.update { s -> s.copy(autofillSubmit = it) } },
+                    )
+                    SettingSwitch(
                         title = "Offer to save passwords",
                         description = "Ask before keeping the login a page just submitted. " +
                             "Only on https, and never again for a site you answered Never for.",

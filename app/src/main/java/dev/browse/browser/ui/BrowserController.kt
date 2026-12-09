@@ -32,6 +32,7 @@ import dev.browse.browser.data.TabUi
 import dev.browse.browser.data.vault.Credential
 import dev.browse.browser.data.vault.LoginOrigin
 import dev.browse.browser.data.vault.PasswordVault
+import dev.browse.browser.data.vault.SaveOffers
 import dev.browse.browser.data.vault.SaveProposal
 import dev.browse.browser.data.vault.SaveProposalRules
 import dev.browse.browser.filter.FilterLists
@@ -202,11 +203,16 @@ class BrowserController(
      * A login the page just submitted, waiting for the user to keep it.
      *
      * Held here rather than in the page for the same reason as [fillOffer]: the values came from
-     * the page, but what happens to them is the app's decision, and the bar has to disappear the
-     * moment the document they came from does.
+     * the page, but what happens to them is the app's decision. It is filed per tab by
+     * [SaveOffers] rather than per document, because the login that raises it is usually followed
+     * by a redirect — the navigation that proves the sign-in worked must not be the thing that
+     * dismisses the question.
      */
     private val _saveOffer = MutableStateFlow<SaveProposal?>(null)
     val saveOffer: StateFlow<SaveProposal?> = _saveOffer.asStateFlow()
+
+    /** Unanswered save prompts, one per tab; [_saveOffer] is this book's entry for the tab on screen. */
+    private val saveOffers = SaveOffers()
 
     /**
      * Emits for each touch that lands on a page.
@@ -379,8 +385,9 @@ class BrowserController(
         fullscreen?.hide(notifyPage = true)
         _linkTarget.value = null
         _imageTarget.value = null
+        // The fill bar belongs to the page that raised it; the tab coming on screen gets asked
+        // whether *it* has a login form instead of inheriting the one that was offered.
         _fillOffer.value = null
-        _saveOffer.value = null
         // The highlights belong to the view that was on screen; carry none of it to the new tab.
         endFind()
         val now = System.currentTimeMillis()
@@ -390,6 +397,10 @@ class BrowserController(
             },
             activeTabId = tabId,
         )
+        // A tab that submitted a login before the user switched away still has its question; it
+        // reappears with the tab rather than being answered by the switch.
+        publishSaveOffer()
+        reofferFillForActiveTab()
         persistTabs()
     }
 
@@ -397,18 +408,30 @@ class BrowserController(
         fullscreen?.hide(notifyPage = true)
         val closing = views.remove(tabId)
         freshResponseTabs -= tabId
+        // The question died with the tab it belonged to.
+        saveOffers.forget(tabId)
 
         val remaining = _ui.value.tabs.filterNot { it.record.id == tabId }
         if (remaining.isEmpty()) {
             _ui.value = _ui.value.copy(tabs = emptyList(), activeTabId = null)
+            _fillOffer.value = null
+            publishSaveOffer()
             newTab(url = null)
         } else {
-            val activeId = if (_ui.value.activeTabId == tabId) {
+            val closingActive = _ui.value.activeTabId == tabId
+            val activeId = if (closingActive) {
                 remaining.last().record.id
             } else {
                 _ui.value.activeTabId
             }
             _ui.value = _ui.value.copy(tabs = remaining, activeTabId = activeId)
+            // The fill bar described the tab that just went away, but only if it was the one on
+            // screen; the save prompt belongs to its own tab and follows the switch.
+            if (closingActive) {
+                _fillOffer.value = null
+                reofferFillForActiveTab()
+            }
+            publishSaveOffer()
             persistTabs()
         }
 
@@ -527,6 +550,8 @@ class BrowserController(
                 view.loadUrl("about:blank")
             }
         }
+        // The start page has no login form, so nothing is left to fill there.
+        _fillOffer.value = null
         updateTab(tabId) {
             it.copy(record = it.record.copy(url = null, title = ""), page = PageState())
         }
@@ -673,6 +698,34 @@ class BrowserController(
         _fillOffer.value = offerForActiveTab()
     }
 
+    /**
+     * Called from the page when the login form it reported has left the document.
+     *
+     * This is the half that keeps the bar honest on single-page sites: signing in swaps the login
+     * view for a dashboard without a navigation, so nothing else would ever take the offer away.
+     * A tab that is not on screen cannot hide the bar of the tab that is.
+     */
+    fun onLoginFieldGone(tabId: String) {
+        if (tabId != _ui.value.activeTabId) return
+        _fillOffer.value = null
+    }
+
+    /**
+     * Drops the fill bar and asks the tab on screen whether *it* has a login form.
+     *
+     * The offer is derived state — the vault plus this document — so it cannot travel: not from
+     * one tab to the next, and not from one page in a tab to the next. Asking the page is what
+     * makes the bar come back when the user returns to a sign-in page they left: the script
+     * answers with what is on screen now, not with what it saw when the document first loaded.
+     */
+    private fun reofferFillForActiveTab() {
+        _fillOffer.value = null
+        if (incognito) return
+        if (!settingsRepo.current.autofillPasswords) return
+        val view = activeWebView() ?: return
+        BrowseWebView.probeLoginForm(view)
+    }
+
     private fun offerForActiveTab(): FillOffer? {
         if (incognito) return null
         if (!settingsRepo.current.autofillPasswords) return null
@@ -686,11 +739,14 @@ class BrowserController(
     }
 
     /**
-     * Writes [credential] into the page's login form.
+     * Writes [credential] into the page's login form, and signs in when the user asked for it.
      *
      * The origin is checked again here rather than trusted from the offer: a redirect or a
      * `history.pushState` between the tap and this call would otherwise fill the credentials
      * into whatever document happened to be on screen.
+     *
+     * `submit` is read from the settings at this moment, not passed in by the bar: the press is
+     * the part with consequences, so the decision stays next to the code that performs it.
      */
     fun fillCredential(credential: Credential) {
         _fillOffer.value = null
@@ -701,7 +757,9 @@ class BrowserController(
         // backslashes and newlines in a password cannot break out of the call.
         val script = "(function(){try{var f=window.__browseAutofillFill;return f?f(" +
             JSONObject.quote(credential.username) + "," +
-            JSONObject.quote(credential.password) + "):false;}catch(e){return false;}})();"
+            JSONObject.quote(credential.password) + "," +
+            (if (settingsRepo.current.signInAfterFill) "true" else "false") +
+            "):false;}catch(e){return false;}})();"
         view.evaluateJavascript(script, null)
     }
 
@@ -715,7 +773,9 @@ class BrowserController(
      * Called from the page when a login form is submitted.
      *
      * The page hands over the pair; nothing is kept unless the user says so, and the rules that
-     * decide whether the question is even worth asking live in [SaveProposalRules].
+     * decide whether the question is even worth asking live in [SaveProposalRules]. The question
+     * is filed against the tab, so the redirect that follows a successful sign-in cannot dismiss
+     * it — see [SaveOffers].
      */
     fun onCredentialsSubmitted(tabId: String, username: String, password: String) {
         if (tabId != _ui.value.activeTabId) return
@@ -730,7 +790,8 @@ class BrowserController(
             existing = vaultStore.entries.value,
             declinedHosts = store.declinedSaveHosts.value,
         ) ?: return
-        _saveOffer.value = proposal
+        saveOffers.put(tabId, proposal)
+        publishSaveOffer()
     }
 
     /**
@@ -742,8 +803,9 @@ class BrowserController(
      * belongs to `https://example.com`, not to the sign-in page's query string.
      */
     fun saveOfferedPassword() {
-        val offer = _saveOffer.value ?: return
-        _saveOffer.value = null
+        val tabId = _ui.value.activeTabId ?: return
+        val offer = saveOffers.take(tabId) ?: return
+        publishSaveOffer()
         val vaultStore = vault ?: return
         if (incognito) return
         val existing = vaultStore.entries.value.firstOrNull { entry ->
@@ -766,13 +828,21 @@ class BrowserController(
 
     /** "Never for this site": remembered, so the prompt cannot nag on every sign-in. */
     fun declinePasswordSave() {
-        val offer = _saveOffer.value ?: return
-        _saveOffer.value = null
+        val tabId = _ui.value.activeTabId ?: return
+        val offer = saveOffers.take(tabId) ?: return
+        publishSaveOffer()
         store.declineSaveOn(offer.host)
     }
 
     fun dismissSaveOffer() {
-        _saveOffer.value = null
+        val tabId = _ui.value.activeTabId ?: return
+        saveOffers.forget(tabId)
+        publishSaveOffer()
+    }
+
+    /** Shows the save prompt that belongs to the tab on screen, if it has one open. */
+    private fun publishSaveOffer() {
+        _saveOffer.value = _ui.value.activeTabId?.let { saveOffers.of(it) }
     }
 
     // ---------------------------------------------------------------- WebViews
@@ -817,6 +887,7 @@ class BrowserController(
                 onImageLongPressed(tabId, src, link, alt, bytes)
             },
             onLoginFieldDetected = { onLoginFieldDetected(tabId) },
+            onLoginFieldGone = { onLoginFieldGone(tabId) },
             onCredentialsSubmitted = { username, password ->
                 onCredentialsSubmitted(tabId, username, password)
             },
@@ -908,10 +979,11 @@ class BrowserController(
         if (tabId == _ui.value.activeTabId && _find.value.active) {
             _find.value = _find.value.copy(current = 0, total = 0)
         }
-        // The offers belonged to the document that is being replaced.
+        // The offers belonged to the document that is being replaced — except the save prompt,
+        // which belongs to the tab: a login that works is followed by a redirect, and dropping the
+        // question on that navigation is how the Save button used to vanish before it was read.
         if (tabId == _ui.value.activeTabId) {
             _fillOffer.value = null
-            _saveOffer.value = null
         }
     }
 
@@ -946,6 +1018,11 @@ class BrowserController(
         if (tabId == _ui.value.activeTabId && _find.value.active) {
             _find.value.query.takeIf { it.isNotEmpty() }?.let { view.findAllAsync(it) }
         }
+        // The bar is asked again for the document that just arrived, which is what brings the
+        // login offer back when the user returns to a sign-in page by Back, a reload or a
+        // redirect — none of which re-raises it on their own, because the report that did came
+        // from a document that is now gone.
+        if (tabId == _ui.value.activeTabId) reofferFillForActiveTab()
         endFreshResponse(tabId)
         persistTabs()
     }
@@ -1145,7 +1222,8 @@ class BrowserController(
                 views.values.forEach { BrowseWebView.applyAutofillScript(it) }
             } else {
                 _fillOffer.value = null
-                _saveOffer.value = null
+                saveOffers.clear()
+                publishSaveOffer()
             }
         }
         views.values.forEach { view ->

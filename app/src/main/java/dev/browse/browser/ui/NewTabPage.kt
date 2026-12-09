@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -37,12 +38,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.browse.browser.data.AppSettings
 import dev.browse.browser.data.Shortcut
 import dev.browse.browser.ui.theme.ElevationLevels
 import dev.browse.browser.ui.theme.Emphasized
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 private val DefaultShortcuts = listOf(
     Shortcut("Wikipedia", "https://en.wikipedia.org"),
@@ -63,13 +68,39 @@ private fun greeting(): String {
     }
 }
 
+/** "Good morning, Alex" — one line, because the name belongs to the greeting, not to a heading. */
+private fun greetingLine(name: String): String {
+    val trimmed = name.trim()
+    return if (trimmed.isEmpty()) greeting() else "${greeting()}, $trimmed"
+}
+
+/** The one line here the user did not type: today's date, in the locale's own long form. */
+private fun today(): String =
+    SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(Date())
+
 /**
- * The start page: greeting, search box, shortcuts and most-visited sites.
+ * A stable colour per shortcut.
+ *
+ * The grid used to be nine white initials on nine identical tiles; a colour derived from the
+ * label makes each site recognisable at a glance, and deriving it (rather than fetching a favicon)
+ * keeps the start page free of network requests — the privacy pitch of the whole app would not
+ * survive a start page that phones home for icons.
+ */
+private fun accentFor(label: String): Color {
+    val seed = label.fold(0) { hash, ch -> (hash * 31 + ch.code) and 0x7FFFFFFF }
+    return Color.hsl(hue = (seed % 360).toFloat(), saturation = 0.45f, lightness = 0.42f)
+}
+
+/**
+ * The start page: greeting and date, search box, shortcuts and most-visited sites.
  *
  * It is drawn with its own gradient rather than Material surfaces because it stands in
  * for a web page, not for app chrome. The type still comes from the M3 scale — the greeting and
  * the section labels use the emphasized variants — and the tiles use the M3 shape scale, so the
  * page reads as part of the app even though its background is not a theme surface.
+ *
+ * Nothing here reaches the network: the shortcut initials are coloured from their labels rather
+ * than from favicons, so opening a tab tells nobody which sites the user keeps on their start page.
  */
 @Composable
 fun NewTabPage(
@@ -96,20 +127,18 @@ fun NewTabPage(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            greeting(),
+            greetingLine(settings.greetingName),
             style = Emphasized.headlineMedium,
             color = Color.White,
             textAlign = TextAlign.Center,
         )
-        if (settings.greetingName.isNotBlank()) {
-            Text(
-                "Welcome back, ${settings.greetingName}",
-                style = MaterialTheme.typography.bodyLarge,
-                color = Color.White.copy(alpha = 0.8f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
+        Text(
+            today(),
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.White.copy(alpha = 0.72f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 6.dp),
+        )
         if (incognito) {
             Row(
                 modifier = Modifier
@@ -253,58 +282,73 @@ private fun ShortcutTile(
         Column(
             modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                shortcut.label.take(1).uppercase(),
-                style = Emphasized.titleMedium,
-                color = Color.White,
-            )
+            // The initial sits in the site's own colour: a tile is recognised by shape and colour
+            // before its label is read, which is the point of a shortcut grid.
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .background(accentFor(shortcut.label), MaterialTheme.shapes.extraLarge),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    shortcut.label.take(1).uppercase(),
+                    style = Emphasized.titleMedium,
+                    color = Color.White,
+                )
+            }
             Text(
                 shortcut.label,
                 style = Emphasized.labelMedium,
                 color = Color.White.copy(alpha = 0.85f),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )
         }
     }
 }
 
+/**
+ * One frequently-visited site.
+ *
+ * The whole row is the control: an "Open" pill inside a row that goes nowhere splits one target
+ * into two, and the pill is the smaller half. A chevron says the row is a way in without adding a
+ * second hit area to maintain.
+ */
 @Composable
 private fun FrequentRow(host: String, title: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 8.dp)
-            .background(Color.White.copy(alpha = 0.10f), MaterialTheme.shapes.large)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = Color.White.copy(alpha = 0.10f),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        onClick = onClick,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White,
-                maxLines = 1,
-            )
-            Text(
-                host,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.7f),
-                maxLines = 1,
-            )
-        }
-        Surface(
-            shape = MaterialTheme.shapes.extraLarge,
-            color = Color.White.copy(alpha = 0.16f),
-            onClick = onClick,
+        Row(
+            modifier = Modifier.padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                "Open",
-                style = Emphasized.labelLarge,
-                color = Color.White,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    host,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.7f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.7f),
             )
         }
     }

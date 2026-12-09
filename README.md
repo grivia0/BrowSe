@@ -9,7 +9,7 @@
 [![Compose BOM](https://img.shields.io/badge/Compose%20BOM-2025.12.01-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
 [![Material 3](https://img.shields.io/badge/Material%203-Expressive-16637A?style=flat-square)](https://m3.material.io)
 [![Gradle](https://img.shields.io/badge/Gradle%208.13%20%C2%B7%20AGP%208.13.2-02303A?style=flat-square&logo=gradle&logoColor=white)](https://developer.android.com/build)
-[![Unit tests](https://img.shields.io/badge/tests-86%20JVM%20%C2%B7%2012%20instrumented-25A162?style=flat-square&logo=junit5&logoColor=white)](#tests)
+[![Unit tests](https://img.shields.io/badge/tests-146%20JVM%20%C2%B7%2012%20instrumented-25A162?style=flat-square&logo=junit5&logoColor=white)](#tests)
 
 **A small, private, Material 3 Expressive browser for Android.**
 Kotlin and Jetpack Compose over the system WebView, with a uBlock-style filter
@@ -31,7 +31,7 @@ platform WebView does the rendering, and everything the user actually touches �
 chrome, the tab model, the menus, the privacy layer — is app code you can read in a
 sitting.
 
-- **No engine fork, no bundled Chromium.** 50 Kotlin files, about 11,000 lines, one Gradle
+- **No engine fork, no bundled Chromium.** 61 Kotlin files, about 12,900 lines, one Gradle
   module, and no runtime dependencies beyond AndroidX.
 - **Chromium-grade privacy plumbing, hand-built.** Filter lists are parsed into a
   token-indexed matcher and can be refreshed in place, cosmetic rules become injected CSS,
@@ -140,9 +140,9 @@ cookie rules still apply, which a site-installed PWA would not give you.
 
 AES-256-GCM under a key held by the Android Keystore, so pulling the file off the device
 yields nothing. Exports are encrypted with a passphrase you choose (PBKDF2 + AES-GCM);
-imports read Chrome, Bitwarden and Firefox JSON or CSV. Filling and saving are separate
-opt-ins, a login is only offered on the host it was saved for, and the vault can sit behind
-your screen lock.
+imports read Chrome, Bitwarden and Firefox JSON or CSV. Filling, submitting and saving are three
+separate opt-ins, a login is only offered on the host it was saved for, the fill bar follows its
+form on and off the page, and the vault can sit behind your screen lock.
 
 </td>
 </tr>
@@ -195,13 +195,13 @@ aside and the screen stays awake — in the mobile layout and the desktop one al
 | Surface | What it does |
 | --- | --- |
 | **Browser** | Address/search container, reload-or-stop and overflow actions in the top bar; back, forward, start page, bookmark star and the tab counter in the bottom app bar. |
-| **Start page** | Time-aware greeting, search field, shortcut grid and most-visited sites on one of three gradients (`Aurora`, `Midnight`, `Plain`). |
+| **Start page** | Time-aware greeting with your name and the date, search field, shortcut grid whose tiles carry a colour derived from the site's name, and most-visited rows that are one tap each — on one of three gradients (`Aurora`, `Midnight`, `Plain`). |
 | **Tab switcher** | `ListItem` rows with live previews, group chips, per-tab options and a new-tab FAB. |
 | **Overflow menu** | New tab / incognito, library entries, find in page, desktop-or-mobile toggle, add to home screen, share, settings and close tab — grouped by dividers, destructive item in the `error` role. |
 | **Find bar** | A search pill under the address bar: live match counter, previous/next, IME search, Back to close. |
 | **Link sheet** | Modal sheet raised by a long press on a link, with the target's label as the title. |
 | **Image sheet** | Modal sheet raised by a long press on an image: open in a new tab, download, copy, share, copy address, Lens — and the link's own actions when the picture is a link. |
-| **Password fill bar** | Slides in above the bottom bar when a login form is found and the vault has a matching login; one tap fills, several open a picker. |
+| **Password fill bar** | Slides in above the bottom bar when the vault has a login for the page's origin; one tap fills, several open a picker, and it leaves with the form — on a single-page site too. With *sign in after filling* on, the button reads `Fill & sign in` and presses the site's own button. |
 | **Settings** | M3 preference lists: general, appearance, shortcuts, privacy & security, fingerprint, data. |
 | **Passwords** | Searchable vault list with reveal and copy per row, an add/edit dialog, and import/export in the app bar. |
 | **Filter lists** | Dialog with the compiled counts, where the rules came from, and refresh / restore-bundled actions. |
@@ -430,9 +430,9 @@ checked twice:
 
 | Step | Direction | What crosses |
 | --- | --- | --- |
-| Page reports a login form or a focused password box | page → app | one boolean, no values |
+| Page reports a login form, a focused password box, or its form leaving | page → app | one boolean, no values |
 | App looks up matching credentials | in-process | nothing; the origin rule is `LoginOrigin` |
-| You tap **Fill** | app → page | the single entry you picked, as a string literal |
+| You tap **Fill** (or **Fill & sign in**) | app → page | the single entry you picked, as a string literal |
 | Page reports the login it just submitted | page → app | that username and password, capped at 1 KB |
 | You tap **Save** or **Never** | app → vault | the entry, or the host on the never list |
 
@@ -440,13 +440,27 @@ The origin is re-checked at the moment of filling, because a redirect between th
 tap could have moved the tab somewhere else. Filling is an evaluated script, not a
 `@JavascriptInterface` method, so a page cannot call it with arguments of its choosing.
 
+The bar follows the page rather than a moment in it. `autofill.js` keeps a live count of usable,
+*visible* password boxes for the life of the document — a hidden modal, a template or a honeypot
+does not count — and reports when the form appears and when it goes. That is what lets the bar
+disappear on a single-page site that swaps its login view for a dashboard without ever navigating,
+and the controller asks the page again on every tab switch and page load, which is what brings the
+bar back to a sign-in page the user returns to. The save prompt is filed per tab for the same
+reason in reverse: a login redirects, and the question has to outlive the navigation that proved
+it worked.
+
 A fill also has to look like typing, not just change the DOM. The value is written through the
 prototype's setter and then announced with the events a person produces — an `input` event that is
 an `InputEvent` (`inputType: 'insertText'`, the value as `data`), a `keydown`/`keyup` pair, and
 `change` — after which the field is focused and blurred. That is what makes a framework-driven
 login submit: React and Vue keep the value in their own state and post *that*, so a silent write
 had the site posting an empty string, and a form that validates on blur never enabled its button.
-The script does not press the site's login button; that press stays the user's.
+
+Pressing the site's own control is a third opt-in, off by default. When it is on, the fill ends
+with a click on the form's submit control — the form's only one, or the one whose label reads like
+a sign-in, and `requestSubmit()` when several are ambiguous — so the site's own validation,
+framework handler and `submit` event all run. Nothing is pressed when the setting is off, which is
+still the default.
 
 Saving is the one path that carries values *out* of a page, so it is fenced in: off by default,
 `https` only (a password typed into a page in the clear is already exposed, and keeping it would
@@ -499,9 +513,9 @@ Once dependencies are synced, the debug build and the tests run offline:
 ./gradlew :app:assembleRelease
 ```
 
-The result is `app/build/outputs/apk/release/app-release.apk`, about **4.2 MB**. That size is
+The result is `app/build/outputs/apk/release/app-release.apk`, about **4.5 MB**. That size is
 R8's doing: unshrunk, `material-icons-extended` puts every Material icon in the dex and the
-APK lands at 47 MB. Of the 4.2 MB that remain, the four bundled filter lists are ~1.3 MB
+APK lands at 47 MB. Of the 4.5 MB that remain, the four bundled filter lists are ~1.3 MB
 compressed and the dex is ~2.5 MB. The first release build needs network access once for
 `compose-group-mapping`; after that it works offline like the debug build.
 
@@ -567,6 +581,8 @@ Pure-JVM JUnit 4 tests — no Robolectric, no device required:
 | `DesktopSitesTest` | Per-site desktop memory: the host of a URL (lower-case, no `www`), only the desktop choice stored so an unlisted host inherits, most-recent-first and bounded, a damaged preference reads as empty |
 | `NativeUserAgentTest` | WebView's own identity parsed back out of its user agent — the full and the reduced Android 10+ forms, desktop recognised as not mobile, Chromium-shaped brands, non-browser strings rejected |
 | `SaveProposalTest` | When the save prompt is worth showing: the opt-in, `https` only, no duplicate of a stored pair, `Never` per host, username-less logins, a changed password marked as an update |
+| `SaveOffersTest` | Where a save prompt waits: filed per tab so a post-login redirect cannot dismiss it, one question per tab, and dropped only by an answer, a dismissal or a closed tab |
+| `AppSettingsTest` | The fill-and-sign-in opt-in needs both switches — turning filling off disarms the press |
 | `VaultLockTest` | Which unlock the gate can ask for: off, biometric on a secured device, screen-lock fallback, and no screen lock meaning no gate |
 | `DataUrlTest` | Inline images decoded: base64 (flag case-insensitive) and percent-encoded payloads, raw binary bytes, a missing type, the size cap, malformed and empty input, extensions for the common types |
 | `ImageSourceTest` | Which image `src` values the sheet accepts: http(s) and `data:` fetchable, `blob:` recognised but not fetchable, `file:`/`javascript:`/fragments/authority-less URLs refused, whitespace trimmed |
@@ -624,7 +640,7 @@ tooling.
 | --- | --- |
 | **General** | Search engine (Google, DuckDuckGo, Startpage, Brave, Bing, Ecosia), restore tabs on launch, show full URL, site language |
 | **Appearance** | Theme (system / light / dark), dynamic colour, start-page style, greeting name, shortcuts and frequently-visited toggles, custom shortcuts |
-| **Privacy & security** | Block ads, block trackers, cosmetic filtering, block third-party cookies, HTTPS only, Do Not Track, safe browsing, passwords (encrypted vault with import/export), fill saved passwords, offer to save passwords, unlock with your screen lock, filter lists (refresh / restore bundled / weekly schedule), JavaScript |
+| **Privacy & security** | Block ads, block trackers, cosmetic filtering, block third-party cookies, HTTPS only, Do Not Track, safe browsing, passwords (encrypted vault with import/export), fill saved passwords, sign in after filling, offer to save passwords, unlock with your screen lock, filter lists (refresh / restore bundled / weekly schedule), JavaScript |
 | **Fingerprint** | Off / random / custom, device profile, seed, and per-surface toggles for canvas, audio, WebGL and screen |
 | **Data** | Save browsing data, clear on exit, clear history, clear bookmarks |
 
@@ -671,15 +687,24 @@ off — while staying compatible with ordinary sites.
   itself at 17M characters) — a huge inline image still opens the sheet, just without bytes to
   copy or share. Only http(s) images can be opened in a tab, downloaded, addressed or sent to
   Lens; an inline picture has no address for those.
-- **Autofill fills; it does not sign in.** The form now carries the values in the page's own
-  framework state, so pressing the site's button submits a filled form — but BrowSe never presses
-  that button for you.
+- **Autofill fills; signing in is one more switch.** *Sign in after filling* presses the site's own
+  submit control once the form is filled — off by default, and never on a form whose buttons it
+  cannot tell apart (a "Register" next to a "Log in" makes it fall back to the form's default
+  submit). With the switch off, pressing that button is yours, as before.
+- **A save prompt belongs to its tab.** It survives the redirect that follows a login, and it stays
+  in that tab until you answer it: Save, Never, or the ✕. Closing the tab or turning the setting off
+  drops it.
+- **The fill bar follows the form, not the URL.** A password box the page hides — a modal nobody
+  opened, a template — does not count as a login form, so a site that keeps one in its markup does
+  not keep the bar on screen. A form that becomes visible without being re-inserted (a style change)
+  is noticed when its field is focused.
 - **Full-screen video covers HTML5 fullscreen.** A site that installs its own player overlay keeps
   whatever it draws.
 - **Instrumented tests run on hardware.** `connectedDebugAndroidTest` covers the tab model, the
   tab switcher and both password bars; the rest of the UI is verified by build and manual QA.
 
-Planned next: an optional "fill and submit" for logins, and a pass over the start page.
+Planned next (1.2.4): incognito closing itself when its last tab is closed, and nested panels —
+Settings → Passwords — stepping back one level instead of returning straight to the page.
 
 ---
 

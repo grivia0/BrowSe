@@ -43,6 +43,7 @@ object BrowseWebView {
         onImageLongPress: (src: String, link: String?, alt: String, dataUrl: String?) -> Unit =
             { _, _, _, _ -> },
         onLoginFieldDetected: () -> Unit = {},
+        onLoginFieldGone: () -> Unit = {},
         onCredentialsSubmitted: (username: String, password: String) -> Unit = { _, _ -> },
         onPageTouch: () -> Unit = {},
     ): WebView {
@@ -71,6 +72,7 @@ object BrowseWebView {
         webView.addJavascriptInterface(
             AutofillBridge(
                 onLoginField = onLoginFieldDetected,
+                onLoginFieldGone = onLoginFieldGone,
                 onSubmitted = onCredentialsSubmitted,
             ),
             AutofillBridge.NAME,
@@ -233,6 +235,24 @@ object BrowseWebView {
         if (script.isBlank()) return
         webView.evaluateJavascript(script, null)
     }
+
+    /**
+     * Asks the page whether a usable login form is on screen right now.
+     *
+     * The page answers by reporting through [AutofillBridge], so this needs no callback: the same
+     * path that announced the form in the first place brings the offer back. Used when a tab comes
+     * back to the screen or a document finishes loading, because the report that originally
+     * raised the bar belonged to a moment that is now in the past — and a page the user returns to
+     * must be able to offer its login again.
+     */
+    fun probeLoginForm(webView: WebView) {
+        webView.evaluateJavascript(PROBE_SCRIPT, null)
+    }
+
+    /** Nothing happens when the script is not installed (JS off, or both vault settings off). */
+    private const val PROBE_SCRIPT =
+        "(function(){try{var p=window.__browseAutofillProbe;return p?p():false;}" +
+            "catch(e){return false;}})();"
 
     fun asset(context: Context, name: String): String =
         runCatching { context.assets.open(name).bufferedReader().use { it.readText() } }.getOrDefault("")

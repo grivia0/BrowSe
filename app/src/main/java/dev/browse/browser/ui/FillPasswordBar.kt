@@ -45,6 +45,11 @@ import dev.browse.browser.ui.theme.Emphasized
  *
  * One matching login fills straight from the bar; several open a short list, because picking a
  * username is the user's decision and not something to guess.
+ *
+ * When the user turned on "sign in after filling", the button reads `Fill & sign in` instead of
+ * `Fill`: pressing is still the user's action, only the press *inside the page* happens for them,
+ * and the difference is worth showing. The picker keeps its neutral `Choose`, because which login
+ * to use is the question at that point.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,6 +57,11 @@ fun FillPasswordBar(
     offer: FillOffer,
     onFill: (Credential) -> Unit,
     onDismiss: () -> Unit,
+    /**
+     * The user asked fills to sign in too, so the button says so before it is pressed: this bar is
+     * the last place the decision can still be changed.
+     */
+    submitAfterFill: Boolean = false,
 ) {
     var choosing by remember { mutableStateOf(false) }
     val single = offer.credentials.singleOrNull()
@@ -97,7 +107,13 @@ fun FillPasswordBar(
                     if (single != null) onFill(single) else choosing = true
                 },
             ) {
-                Text(if (single != null) "Fill" else "Choose")
+                Text(
+                    when {
+                        single == null -> "Choose"
+                        submitAfterFill -> "Fill & sign in"
+                        else -> "Fill"
+                    }
+                )
             }
             IconButton(onClick = onDismiss) {
                 Icon(

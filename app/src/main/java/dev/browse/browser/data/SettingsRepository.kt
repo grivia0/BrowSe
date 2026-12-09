@@ -88,6 +88,7 @@ class SettingsRepository(context: Context) {
             safeBrowsing = prefs.getBoolean(KEY_SAFE_BROWSING, d.safeBrowsing),
             javaScriptEnabled = prefs.getBoolean(KEY_JAVASCRIPT, d.javaScriptEnabled),
             autofillPasswords = prefs.getBoolean(KEY_AUTOFILL, d.autofillPasswords),
+            autofillSubmit = prefs.getBoolean(KEY_AUTOFILL_SUBMIT, d.autofillSubmit),
             savePasswordPrompts = prefs.getBoolean(KEY_SAVE_PASSWORD, d.savePasswordPrompts),
             biometricVault = prefs.getBoolean(KEY_BIOMETRIC, d.biometricVault),
             scheduledFilterRefresh = prefs.getBoolean(KEY_FILTER_SCHEDULE, d.scheduledFilterRefresh),
@@ -125,6 +126,7 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_SAFE_BROWSING, s.safeBrowsing)
             .putBoolean(KEY_JAVASCRIPT, s.javaScriptEnabled)
             .putBoolean(KEY_AUTOFILL, s.autofillPasswords)
+            .putBoolean(KEY_AUTOFILL_SUBMIT, s.autofillSubmit)
             .putBoolean(KEY_SAVE_PASSWORD, s.savePasswordPrompts)
             .putBoolean(KEY_BIOMETRIC, s.biometricVault)
             .putBoolean(KEY_FILTER_SCHEDULE, s.scheduledFilterRefresh)
@@ -186,6 +188,7 @@ class SettingsRepository(context: Context) {
         const val KEY_SAFE_BROWSING = "privacy.safe_browsing"
         const val KEY_JAVASCRIPT = "privacy.javascript"
         const val KEY_AUTOFILL = "privacy.autofill_passwords"
+        const val KEY_AUTOFILL_SUBMIT = "privacy.autofill_submit"
         const val KEY_SAVE_PASSWORD = "privacy.save_password_prompts"
         const val KEY_BIOMETRIC = "privacy.biometric_vault"
         const val KEY_FILTER_SCHEDULE = "privacy.filter_schedule"

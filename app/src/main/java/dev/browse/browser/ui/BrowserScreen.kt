@@ -339,6 +339,7 @@ fun BrowserScreen(
                                 offer = offer,
                                 onFill = controller::fillCredential,
                                 onDismiss = controller::dismissFillOffer,
+                                submitAfterFill = settings.signInAfterFill,
                             )
                         }
                         BrowserBottomBar(
